@@ -11,6 +11,12 @@ class Updater extends \Opencart\System\Engine\Controller {
 		return new \OcnUpdater\Updater($this->db, $this->config->get('config_language_admin') === 'ru-ru');
 	}
 
+	private function components(): \OcnUpdater\Components {
+		require_once DIR_EXTENSION . 'ocn_updater/system/library/components.php';
+
+		return new \OcnUpdater\Components($this->db, $this->config->get('config_language_admin') === 'ru-ru');
+	}
+
 	private function authenticated(): bool {
 		$token = $this->session->data['user_token'] ?? null;
 
@@ -46,11 +52,14 @@ class Updater extends \Opencart\System\Engine\Controller {
 		$this->load->language(self::ROUTE);
 		$this->document->setTitle($this->language->get('heading_title'));
 		$query = 'user_token=' . $this->session->data['user_token'];
+		$data['core_version'] = VERSION;
 		$data['home'] = $this->url->link('common/dashboard', $query);
 		$data['refresh'] = $this->url->link(self::ROUTE, $query);
 		$data['modify'] = $this->canModify();
 		$data['notice'] = $this->session->data['ocn_updater_notice'] ?? '';
 		unset($this->session->data['ocn_updater_notice']);
+		$data['package_notice'] = $this->session->data['ocn_updater_package_notice'] ?? '';
+		unset($this->session->data['ocn_updater_package_notice']);
 
 		try {
 			$report = $this->service()->inspect();
@@ -63,6 +72,28 @@ class Updater extends \Opencart\System\Engine\Controller {
 			}
 		} catch (\Throwable $e) {
 			$data['inspection_failed'] = true;
+		}
+
+		try {
+			$rows = $this->components()->listing();
+			foreach ($rows as &$row) {
+				// Only link to release pages, never to arbitrary URLs returned in remote metadata.
+				if (!preg_match('~^https://github\.com/ruOpenCart/[a-zA-Z0-9_-]+/releases/(?:tag/[a-zA-Z0-9_.+-]+|latest)$~D', $row['url'])) {
+					$row['url'] = '';
+				}
+				if (in_array($row['code'], ['re', 'ocn_updater'], true)) {
+					$row['can_update'] = $row['can_restore'] = false;
+				}
+			}
+			unset($row);
+			$data['components'] = $rows;
+			if ($data['modify']) {
+				foreach (['refresh', 'update', 'restore'] as $action) {
+					$data['component_actions'][$action] = $this->url->link(self::ROUTE . '.' . $action, $query);
+				}
+			}
+		} catch (\Throwable $e) {
+			$data['components_failed'] = true;
 		}
 
 		$data['header'] = $this->load->controller('common/header');
@@ -79,15 +110,22 @@ class Updater extends \Opencart\System\Engine\Controller {
 		$this->change('rollback');
 	}
 
-	private function change(string $action): void {
+	private function canPost(): bool {
 		if (!$this->canView() || !$this->canModify()) {
 			$this->response->addHeader('HTTP/1.1 403 Forbidden');
-			return;
+			return false;
 		}
 
 		if (($this->request->server['REQUEST_METHOD'] ?? '') !== 'POST') {
 			$this->response->addHeader('HTTP/1.1 405 Method Not Allowed');
 			$this->response->addHeader('Allow: POST');
+			return false;
+		}
+		return true;
+	}
+
+	private function change(string $action): void {
+		if (!$this->canPost()) {
 			return;
 		}
 
@@ -110,6 +148,69 @@ class Updater extends \Opencart\System\Engine\Controller {
 		$this->response->redirect($this->url->link(self::ROUTE, 'user_token=' . $this->session->data['user_token']), 303);
 	}
 
+	public function refresh(): void {
+		$this->componentAction('refresh');
+	}
+
+	public function update(): void {
+		$this->componentAction('update');
+	}
+
+	public function restore(): void {
+		$this->componentAction('restore');
+	}
+
+	private function componentAction(string $action): void {
+		if (!$this->canPost()) {
+			return;
+		}
+
+		$code = $this->request->post['code'] ?? '';
+		$batch = $action === 'refresh' && ($this->request->server['HTTP_X_REQUESTED_WITH'] ?? '') === 'XMLHttpRequest';
+		$notice = 'package_error_changed';
+		try {
+			if (!is_string($code) || ($code === '' && ($batch || $action !== 'refresh'))) {
+				throw new \RuntimeException('changed');
+			}
+			$service = $this->components();
+			if ($code !== '') {
+				$rows = array_column($service->listing(), null, 'code');
+				if (!isset($rows[$code])) {
+					throw new \RuntimeException('changed');
+				}
+			}
+
+			if ($action === 'refresh') {
+				$service->refresh($code);
+				$notice = 'success_refresh';
+			} elseif (($this->request->post['confirm'] ?? null) !== '1') {
+				$notice = 'error_confirm';
+			} else {
+				$row = $rows[$code];
+				if (!in_array($code, ['re', 'ocn_updater'], true) && !empty($row['can_' . $action])
+					&& $row['revision'] !== '' && $row['revision'] === ($this->request->post['revision'] ?? null)) {
+					$service->{$action}($code, $row['revision']);
+					$notice = 'success_' . $action;
+				}
+			}
+		} catch (\Throwable $e) {
+			$error = $e instanceof \RuntimeException ? $e->getMessage() : '';
+			$allowed = ['network', 'missing', 'rate_limit', 'unverified', 'incompatible', 'conflict', 'busy', 'backup', 'changed', 'failed', 'recovery'];
+			$notice = 'package_error_' . (in_array($error, $allowed, true) ? $error : 'failed');
+		}
+
+		if ($batch) {
+			$this->load->language(self::ROUTE);
+			$this->response->addHeader('Cache-Control: no-store');
+			$this->response->addHeader('Content-Type: application/json');
+			$this->response->setOutput(json_encode($notice === 'success_refresh' ? ['success' => true] : ['error' => $this->language->get($notice)]));
+			return;
+		}
+
+		$this->session->data['ocn_updater_package_notice'] = $notice;
+		$this->response->redirect($this->url->link(self::ROUTE, 'user_token=' . $this->session->data['user_token']) . '#ocn-components', 303);
+	}
+
 	private function lifecycle(string $operation): bool {
 		return $this->authenticated() && $this->user->hasPermission('modify', 'extension/other')
 			&& ($this->request->get['route'] ?? '') === 'extension/other.' . $operation;
@@ -121,6 +222,7 @@ class Updater extends \Opencart\System\Engine\Controller {
 		}
 
 		$this->service()->install();
+		$this->components()->install();
 		$this->load->model('setting/event');
 		$this->model_setting_event->deleteEventByCode(self::MENU);
 		$this->model_setting_event->addEvent([
@@ -145,6 +247,6 @@ class Updater extends \Opencart\System\Engine\Controller {
 		$this->model_setting_event->deleteEventByCode(self::MENU);
 		$this->load->model('setting/setting');
 		$this->model_setting_setting->deleteSetting('other_updater');
-		unset($this->session->data['ocn_updater_notice']);
+		unset($this->session->data['ocn_updater_notice'], $this->session->data['ocn_updater_package_notice']);
 	}
 }

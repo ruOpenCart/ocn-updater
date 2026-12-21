@@ -8,6 +8,7 @@ use Opencart\System\Engine\{Config, Registry};
 use Opencart\System\Library\Language;
 
 if (PHP_SAPI !== 'cli') exit;
+define('VERSION', '4.1.0.4');
 define('DIR_EXTENSION', __DIR__ . '/ui/');
 $root = rtrim($argv[1] ?? dirname(__DIR__, 3) . '/upload', '/\\') . '/';
 $admin = dirname(__DIR__) . '/ocn_updater.ocmod/admin/';
@@ -105,7 +106,10 @@ foreach (['ru-ru', 'en-gb'] as $locale) {
 	checkUI($data['menus'][1]['id'] === 'menu-ocn' && count($data['menus'][1]['children']) === 1, 'Unique OCN shortcut');
 	checkUI($data['menus'][1]['children'][0]['href'] === $data['menus'][0]['children'][0]['href'] . '#ocn', 'Same route, independent menu branches');
 	$controller->index();
-	checkUI($db->ru === ($locale === 'ru-ru'), 'Service language');
+	checkUI($db->ru === ($locale === 'ru-ru') && $db->componentRu === $db->ru, 'Service language');
+	checkUI(!$db->componentCalls && str_contains($response->output, 'OpenCart 4.1.0.4') && str_contains($response->output, 'id="ocn-component-refresh"'), 'Network checks are opt-in');
+	checkUI(substr_count($response->output, 'data-action="update"') === 2, 'No automatic RE or self update');
+	checkUI(str_contains($response->output, '&lt;slider&gt;') && !str_contains($response->output, 'example.invalid'), 'Escaped component and filtered URL');
 	checkUI(str_contains($response->output, 'updater.apply&amp;user_token=') && !str_contains($response->output, '<script>'), 'Local form and escaped fields');
 	$request->post = ['revision' => $load->values['revision']];
 	$controller->apply();
@@ -116,16 +120,19 @@ foreach (['ru-ru', 'en-gb'] as $locale) {
 		$controller->index();
 		checkUI(!str_contains($response->output, '<form'), 'Read only');
 		$controller->apply();
-		checkUI($response->status === 403, 'Insufficient permissions');
+		$controller->refresh();
+		checkUI(!$db->componentCalls && $response->status === 403, 'Insufficient permissions');
 	}
 	$user->denied = '';
 	$request->server['REQUEST_METHOD'] = 'GET';
 	$controller->apply();
-	checkUI($response->status === 405, 'POST required');
+	$controller->refresh();
+	checkUI(!$db->componentCalls && $response->status === 405, 'POST required');
 	$request->server['REQUEST_METHOD'] = 'POST';
 	unset($request->get['user_token']);
 	$controller->apply();
-	checkUI($response->status === 403, 'Session token required');
+	$controller->refresh();
+	checkUI(!$db->componentCalls && $response->status === 403, 'Session token required');
 	$request->get['user_token'] = $token;
 	$db->report['files'][] = 'extra.php';
 	$controller->apply();
@@ -148,9 +155,50 @@ foreach (['ru-ru', 'en-gb'] as $locale) {
 	$controller->apply();
 	$controller->rollback();
 	checkUI($db->calls === ['apply','rollback'], 'Only available operation runs');
+	$request->post = [];
+	$controller->refresh();
+	$request->server['HTTP_X_REQUESTED_WITH'] = 'XMLHttpRequest';
+	$request->post = ['code' => 'ocn_slider'];
+	$controller->refresh();
+	checkUI(json_decode($response->output, true) === ['success' => true], 'Single refresh JSON');
+	checkUI($db->componentCalls === [['refresh', ''], ['refresh', 'ocn_slider']], 'Only explicit requests');
+	unset($request->server['HTTP_X_REQUESTED_WITH']);
+	$db->componentCalls = [];
+	$request->post['revision'] = 'first';
+	$controller->update();
+	checkUI($session->data['ocn_updater_package_notice'] === 'error_confirm', 'Update confirmation');
+	$request->post['confirm'] = '1';
+	foreach (['re', 'ocn_updater', ['ocn_slider'], 'unknown', ''] as $bad) {
+		$request->post['code'] = $bad;
+		$controller->update();
+	}
+	$request->post['code'] = 'ocn_slider';
+	$request->post['revision'] = 'old';
+	$controller->update();
+	checkUI(!$db->componentCalls, 'Reject forged codes and stale revision');
+	$request->post['revision'] = 'first';
+	foreach (['network', 'missing', 'rate_limit', 'unverified', 'incompatible', 'conflict', 'busy', 'backup', 'changed', 'failed', 'recovery', 'internal detail'] as $failure) {
+		$db->fail = $failure;
+		$controller->update();
+		$controller->index();
+		$key = 'package_error_' . ($failure === 'internal detail' ? 'failed' : $failure);
+		checkUI($language->get($key) !== $key && str_contains($response->output, $language->get($key)), 'Safe localized warning: ' . $failure);
+	}
+	$db->fail = '';
+	$controller->update();
+	$controller->index();
+	checkUI(str_contains($response->output, 'data-action="restore"') && str_contains($response->output, '13:00 UTC'), 'Backup restore offered');
+	$controller->restore();
+	checkUI(count($db->componentCalls) === 1, 'No stale restore');
+	$request->post['revision'] = 'second';
+	$controller->restore();
+	checkUI($db->componentCalls === [['update', 'ocn_slider', 'first'], ['restore', 'ocn_slider', 'second']], 'Only confirmed update and restore');
+	$db->fail = 'listing';
+	$controller->index();
+	checkUI(!str_contains($response->output, 'ocn-component-refresh') && str_contains($response->output, 'updater.rollback'), 'Offline action independent of listing');
 	$db->fail = 'inspect';
 	$controller->index();
-	checkUI(!str_contains($response->output, '<form') && !str_contains($response->output, 'internal detail'), 'Inspection fails closed');
+	checkUI(!str_contains($response->output, 'updater.rollback') && !str_contains($response->output, 'internal detail'), 'Inspection fails closed');
 	$request->get['route'] = 'extension/other.uninstall';
 	$controller->uninstall();
 	checkUI(!$events->rows && !$config->get('other_updater_status'), 'Uninstall');

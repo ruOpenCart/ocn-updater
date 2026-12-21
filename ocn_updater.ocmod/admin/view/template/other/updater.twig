@@ -2,7 +2,10 @@
 <div id="content">
   <div class="page-header">
     <div class="container-fluid">
-      <h1>{{ text_center }}</h1>
+      <div class="d-flex flex-wrap align-items-center justify-content-between gap-2 mb-2">
+        <h1 class="mb-0">{{ text_center }} <small class="fs-6 text-body-secondary">OpenCart {{ core_version|escape }}</small></h1>
+        <a class="btn btn-outline-primary" href="{{ refresh }}#ocn-components">{{ text_components }}</a>
+      </div>
       <ol class="breadcrumb">
         <li class="breadcrumb-item"><a href="{{ home }}">{{ text_home }}</a></li>
         <li class="breadcrumb-item active" aria-current="page">{{ text_center }}</li>
@@ -60,16 +63,6 @@
               {% for file in report.files %}<li class="list-group-item"><code class="text-break">{{ file|escape }}</code></li>{% endfor %}
             </ul>
           </details>
-          <details class="card mb-3">
-            <summary class="card-header fw-semibold">{{ text_components }} ({{ report.components|length }})</summary>
-            <ul class="list-group list-group-flush">
-              {% for component in report.components %}
-                <li class="list-group-item d-flex flex-wrap justify-content-between gap-2">
-                  <span class="text-break">{{ component.code|escape }}</span><strong class="text-break">{{ component.version|escape }}</strong>
-                </li>
-              {% endfor %}
-            </ul>
-          </details>
         </div>
         <div class="col-12 col-xl-4">
           <section class="card" aria-labelledby="updater-actions">
@@ -95,6 +88,97 @@
         </div>
       </div>
     {% endif %}
+    <section class="card mt-3 mb-3" id="ocn-components" aria-labelledby="ocn-components-title">
+      <h2 class="card-header h5" id="ocn-components-title">{{ text_components }} ({{ components|length }})</h2>
+      <div class="card-body">
+        {% if package_notice %}
+          <div class="alert {{ package_notice starts with 'success_' ? 'alert-success' : 'alert-danger' }}" role="alert">{{ _context[package_notice] }}</div>
+        {% endif %}
+        {% if components_failed %}
+          <p class="alert alert-danger mb-0">{{ error_components }}</p>
+        {% elseif components %}
+          <p id="ocn-network">{{ text_network }}</p>
+          {% if modify %}
+            <form id="ocn-component-refresh" method="post" action="{{ component_actions.refresh }}" aria-describedby="ocn-network"
+                  data-error="{{ package_error_failed|escape('html_attr') }}" data-checking="{{ text_checking|escape('html_attr') }}">
+              <div class="d-flex flex-wrap gap-3 align-items-center">
+                <button type="submit" class="btn btn-primary text-wrap"><i class="fa-solid fa-rotate" aria-hidden="true"></i> {{ button_github }}</button>
+                <span role="status" aria-live="polite"></span>
+              </div>
+            </form>
+            <script src="../extension/ocn_updater/admin/view/javascript/components.js" defer></script>
+          {% elseif inspection_failed %}
+            <p class="alert alert-info mb-0">{{ text_read_only }}</p>
+          {% endif %}
+          <p class="form-text mt-2 mb-0">{{ text_component_backup }}</p>
+        {% endif %}
+      </div>
+      {% if components %}
+        <table class="table table-hover align-middle mb-0" aria-labelledby="ocn-components-title">
+          <thead>
+            <tr class="d-none d-lg-table-row">
+              {% for key in ['name','installed','latest','status','backup','action'] %}
+                <th scope="col">{{ _context['col_' ~ key] }}</th>
+              {% endfor %}
+            </tr>
+          </thead>
+          <tbody>
+            {% for row in components %}
+              <tr class="d-block d-lg-table-row border-bottom p-2" data-component="{{ row.code|escape }}">
+                <th scope="row" class="d-block d-lg-table-cell text-break">
+                  {{ row.name|escape }}<small class="d-block fw-normal text-body-secondary">{{ row.code|escape }}</small>
+                </th>
+                <td class="d-block d-lg-table-cell text-break">
+                  <span class="d-lg-none fw-semibold">{{ col_installed }} </span>{{ row.current|escape }}
+                </td>
+                <td class="d-block d-lg-table-cell text-break">
+                  <span class="d-lg-none fw-semibold">{{ col_latest }} </span>
+                  {% if row.url %}
+                    <a href="{{ row.url|escape }}" target="_blank" rel="noopener noreferrer">{{ row.latest|escape ?: text_release }} <i class="fa-solid fa-arrow-up-right-from-square" aria-hidden="true"></i></a>
+                  {% else %}
+                    {{ row.latest|escape ?: '—' }}
+                  {% endif %}
+                </td>
+                <td class="d-block d-lg-table-cell">
+                  {% set color = row.state == 'available' ? 'primary' : (row.state == 'current' ? 'success' : (row.state in ['unchecked','newer','manual'] ? 'secondary' : 'warning')) %}
+                  <span class="badge text-bg-{{ color }} text-wrap" data-state="{{ row.state|escape }}">{{ _context['pkg_' ~ row.state] }}</span>
+                  {% if row.checked %}<small class="d-block text-body-secondary mt-1">{{ row.checked|escape }} UTC</small>{% endif %}
+                </td>
+                <td class="d-block d-lg-table-cell text-break">
+                  <span class="d-lg-none fw-semibold">{{ col_backup }} </span>
+                  {% if row.backup %}
+                    {{ row.previous|escape }}<small class="d-block text-body-secondary">{{ row.backup|escape }} UTC</small>
+                  {% else %}—{% endif %}
+                </td>
+                <td class="d-block d-lg-table-cell">
+                  {% if modify and (row.can_update or row.can_restore) %}
+                    {% for key in ['update','restore'] %}
+                      {% if row['can_' ~ key] %}
+                        <details class="mb-1">
+                          <summary class="btn btn-sm {{ key == 'update' ? 'btn-outline-primary' : 'btn-outline-danger' }} text-wrap">{{ _context['button_' ~ key] }}</summary>
+                          <form method="post" action="{{ component_actions[key] }}" data-action="{{ key }}" class="mt-2">
+                            <input type="hidden" name="code" value="{{ row.code|escape }}"/>
+                            <input type="hidden" name="revision" value="{{ row.revision|escape }}"/>
+                            <p class="fw-semibold text-break">{{ row.name|escape }} · {{ row.current|escape }} → {{ key == 'update' ? row.latest|escape : row.previous|escape }}</p>
+                            <div class="form-check mb-2">
+                              <input class="form-check-input" type="checkbox" required id="confirm-{{ key }}-{{ row.code|escape }}" name="confirm" value="1"/>
+                              <label class="form-check-label" for="confirm-{{ key }}-{{ row.code|escape }}">{{ _context['confirm_' ~ key] }}</label>
+                            </div>
+                            <button class="btn btn-sm text-wrap {{ key == 'update' ? 'btn-primary' : 'btn-danger' }}" type="submit">{{ _context['submit_' ~ key] }}</button>
+                          </form>
+                        </details>
+                      {% endif %}
+                    {% endfor %}
+                  {% elseif row.url and row.state in ['manual','available','incompatible','unverified'] %}
+                    <a href="{{ row.url|escape }}" target="_blank" rel="noopener noreferrer">{{ text_release }}</a>
+                  {% else %}—{% endif %}
+                </td>
+              </tr>
+            {% endfor %}
+          </tbody>
+        </table>
+      {% endif %}
+    </section>
   </div>
 </div>
 {{ footer }}
