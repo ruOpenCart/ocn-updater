@@ -1,0 +1,15 @@
+{
+  "name": "OCN: Updater",
+  "description": "Центр обновлений Russian Edition. Проверка совместимости, резервирование и откат RE1 → RE2.",
+  "code": "ocn_updater",
+  "version": "1.0.0-beta.1",
+  "author": "OCN",
+  "link": "https://opencart.name/build/",
+  "compatibility": {
+    "opencart_min": "4.1.0.4",
+    "opencart_tested": [
+      "4.1.0.4"
+    ],
+    "php_min": "8.1"
+  }
+}

@@ -1,0 +1,59 @@
+<?php
+// Build an offline bridge from two reviewed artifacts. The store never accepts a path or executable from a form.
+declare(strict_types=1);
+if (PHP_SAPI !== 'cli') exit;
+const BASE = '7eff40765a1a3a764a9a9fb0a8d4402f7fda778d5a847164c0f035cc1c9ff5fb';
+function artifact(string $path, string $hash): PharData {
+    if (!is_file($path) || hash_file('sha256', $path) !== $hash) throw new RuntimeException("Unexpected release: $path");
+    return new PharData(realpath($path));
+}
+$a = artifact($argv[1] ?? __DIR__.'/../re/dist/opencart-4.1.0.4.RE1.zip', BASE);
+// The RE builder has exported the committed core and installed the Admin package at this point.
+$target = realpath($argv[2] ?? __DIR__.'/../re/build/staging/upload');
+if (!$target || !str_contains(file_get_contents($target.'/system/startup.php'), "define('OCN_RE_VERSION', '4.1.0.4.RE2')") ||
+    json_decode(file_get_contents($target.'/extension/ocn_admin/install.json'),true)['version'] !== '1.1.0-beta.2') {
+    throw new RuntimeException('Expected staged RE2 with OCN Admin 1.1.0-beta.2');
+}
+$paths = [
+    'admin/controller/ocn/fixes.php', 'image/catalog/ocn-re.png',
+    'extension/ocn_admin/admin/controller/event/sidebar.php',
+    'extension/ocn_admin/admin/controller/other/admin.php',
+    'extension/ocn_admin/admin/language/en-gb/other/admin.php',
+    'extension/ocn_admin/admin/language/ru-ru/other/admin.php',
+    'extension/ocn_admin/admin/view/javascript/admin.js',
+    'extension/ocn_admin/admin/view/template/other/admin.twig',
+    'extension/ocn_admin/install.json',
+    'system/storage/marketplace/ocn_admin.ocmod.zip',
+    'system/startup.php'
+];
+$patch = [];
+foreach ($paths as $name) {
+    $key = 'upload/'.$name;
+    $old = isset($a[$key]) ? $a[$key]->getContent() : null;
+    $new = file_get_contents($target.'/'.$name);
+    if ($new === $old || !$new) throw new RuntimeException($key);
+    $patch[$name] = ['from' => $old === null ? null : hash('sha256',$old), 'to' => hash('sha256',$new), 'data'=>base64_encode($new)];
+}
+$src = __DIR__.'/ocn_updater.ocmod/';
+$dist = __DIR__.'/dist/';
+if (!is_dir($dist)) mkdir($dist);
+$out = $dist.'ocn_updater.ocmod.zip';
+$tmp = $dist.'build-'.bin2hex(random_bytes(5)).'.zip';
+$zip = new PharData($tmp);
+foreach (['admin/controller/other/updater.php','system/library/updater.php','install.json'] as $required) {
+    if (!is_file($src.$required)) throw new RuntimeException($required);
+}
+foreach (new RecursiveIteratorIterator(new RecursiveDirectoryIterator($src, FilesystemIterator::SKIP_DOTS)) as $f) {
+    $file = str_replace('\\','/', $f->getPathname());
+    $name = substr($file,strlen($src));
+    if ($f->isLink() || !preg_match('~^(?:install\.json|(?:admin|system)/[a-z0-9_/-]+\.(?:php|twig|css|js))$~D',$name)) throw new RuntimeException($name);
+    $bytes = str_replace("\r\n","\n",file_get_contents($file));
+    if (str_ends_with($name,'.php')) PhpToken::tokenize($bytes,TOKEN_PARSE);
+    $zip[$name] = $bytes;
+}
+foreach (['LICENSE','LICENSE.ru.txt'] as $name) $zip['system/library/licenses/'.$name] = file_get_contents(__DIR__.'/'.$name);
+$zip['system/library/patch.php'] = "<?php\nreturn ".var_export($patch,true).";\n";
+unset($zip);
+if (!rename($tmp,$out)) throw new RuntimeException('Cannot write package');
+file_put_contents($out.'.sha256', hash_file('sha256',$out).'  '.basename($out)."\n");
+echo count($patch)." changes, ".filesize($out)." bytes\n";
