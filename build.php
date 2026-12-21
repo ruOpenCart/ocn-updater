@@ -2,6 +2,7 @@
 // Build an offline bridge from two reviewed artifacts. The store never accepts a path or executable from a form.
 declare(strict_types=1);
 if (PHP_SAPI !== 'cli') exit;
+require_once __DIR__ . '/ocn_updater.ocmod/system/library/updater.php';
 const BASE = '7eff40765a1a3a764a9a9fb0a8d4402f7fda778d5a847164c0f035cc1c9ff5fb';
 function artifact(string $path, string $hash): PharData {
     if (!is_file($path) || hash_file('sha256', $path) !== $hash) throw new RuntimeException("Unexpected release: $path");
@@ -11,8 +12,8 @@ $a = artifact($argv[1] ?? __DIR__.'/../re/dist/opencart-4.1.0.4.RE1.zip', BASE);
 // The RE builder has exported the committed core and installed the Admin package at this point.
 $target = realpath($argv[2] ?? __DIR__.'/../re/build/staging/upload');
 if (!$target || !str_contains(file_get_contents($target.'/system/startup.php'), "define('OCN_RE_VERSION', '4.1.0.4.RE2')") ||
-    json_decode(file_get_contents($target.'/extension/ocn_admin/install.json'),true)['version'] !== '1.1.0-beta.2') {
-    throw new RuntimeException('Expected staged RE2 with OCN Admin 1.1.0-beta.2');
+    json_decode(file_get_contents($target.'/extension/ocn_admin/install.json'),true)['version'] !== \OcnUpdater\Updater::ADMIN_TARGET) {
+    throw new RuntimeException('Expected staged RE2 with OCN Admin ' . \OcnUpdater\Updater::ADMIN_TARGET);
 }
 $paths = [
     'admin/controller/ocn/fixes.php', 'image/catalog/ocn-re.png',

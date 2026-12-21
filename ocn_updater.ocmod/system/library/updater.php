@@ -7,6 +7,7 @@ namespace OcnUpdater;
 final class Updater {
     private const FROM = '4.1.0.4.RE1';
     private const TO = '4.1.0.4.RE2';
+    public const ADMIN_TARGET = '1.1.0-beta.3';
     private const PATH = 'ocn_admin/admin/controller/event/sidebar.php';
     private const ARCHIVE = 'system/storage/marketplace/ocn_admin.ocmod.zip';
     private const ICON = 'catalog/ocn-re.png';
@@ -142,7 +143,7 @@ final class Updater {
         if ($undo || $recovery) {
             $safe = $this->matches($db, $expected);
         } else {
-            $safe = count($db['admin']) === 1 && $db['admin'][0]['version'] === ($atTarget ? '1.1.0-beta.2' : '1.0.0')
+            $safe = count($db['admin']) === 1 && $db['admin'][0]['version'] === ($atTarget ? self::ADMIN_TARGET : '1.0.0')
                 && (!$db['active'] || $db['admin'][0]['status']) && ($atTarget || (!$db['events'] && !$db['paths']));
         }
         $check($this->t('Регистрация и события','Registration and events'), $safe, $safe ? 'OCN Admin ' . $db['admin'][0]['version'] : $this->t('Конфликт версии, регистрации или событий','Version, registration or event conflict'));
@@ -251,7 +252,7 @@ final class Updater {
         $p = DB_PREFIX;
         $admin = $before['admin'][0];
         $id = (int)$admin['extension_install_id'];
-        $this->sql("UPDATE {$p}extension_install SET version='1.1.0-beta.2' WHERE extension_install_id=$id");
+        $this->sql("UPDATE {$p}extension_install SET version='" . self::ADMIN_TARGET . "' WHERE extension_install_id=$id");
         if ($admin['status']) {
             $this->sql("INSERT INTO {$p}extension_path SET extension_install_id=$id,path='" . self::PATH . "'");
         }
