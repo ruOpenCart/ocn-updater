@@ -7,6 +7,7 @@ require_once __DIR__ . '/github.php';
 require_once __DIR__ . '/package.php';
 require_once __DIR__ . '/tree.php';
 require_once __DIR__ . '/schema.php';
+require_once __DIR__ . '/activity.php';
 
 use RuntimeException as Failure;
 
@@ -57,7 +58,8 @@ final class Components {
         if (isset($r['error'])) return $r['error'];
         $latest = $r['version'];
         if (in_array($code, ['re','ocn_language_russian'], true)) {
-            $pattern = '/^' . preg_quote(VERSION, '/') . '\.RE([1-9][0-9]*)$/D';
+            $core = defined('VERSION') ? VERSION : (defined('OCN_RE_VERSION') ? explode('.RE', OCN_RE_VERSION)[0] : '');
+            $pattern = '/^' . preg_quote($core, '/') . '\.RE([1-9][0-9]*)$/D';
             if (!preg_match($pattern, $current, $a) || !preg_match($pattern, $latest, $b)) return 'incompatible';
             $cmp = $a[1] <=> $b[1];
         } else {
@@ -110,17 +112,43 @@ final class Components {
         return $rows;
     }
 
-    public function refresh(string $code = ''): void {
+    /** Header read path: no network, no snapshot payloads and no schema changes. */
+    public function available(): int {
+        $count = 0;
+        // Existing OpenCart tables and the release cache can use different collations.
+        $reports = $this->query("SELECT r.code,r.report,i.version FROM {$this->p}ocn_releases r
+            LEFT JOIN {$this->p}extension_install i ON i.code=CAST(r.code AS BINARY) AND i.status=1")->rows;
+        foreach ($reports as $r) {
+            $version = $r['code'] === 're' && defined('OCN_RE_VERSION') ? OCN_RE_VERSION : $r['version'];
+            $data = json_decode($r['report'], true, 8);
+            if (!$version || !is_array($data) || !isset($data['version'])) continue;
+            if (in_array($this->state($r['code'], $version, $data), ['available','manual'], true)) $count++;
+        }
+        return $count;
+    }
+
+    public function refresh(string $code = '', bool $automatic = false): void {
         $items = $this->installed();
         if ($code !== '' && !isset($items[$code])) throw new Failure('changed');
+        $activity = new Activity($this->db);
+        $cache = array_column($this->query("SELECT code,report FROM {$this->p}ocn_releases")->rows, 'report', 'code');
+        $firstError = '';
         foreach ($code === '' ? array_keys($items) : [$code] as $key) {
             try {
                 $r = $this->github->latest($key);
+                $old = json_decode($cache[$key] ?? '[]', true, 8);
+                if (isset($old['preview']) && ($old['sha256'] ?? '') === $r['sha256']
+                    && ($old['version'] ?? '') === $r['version']) $r['preview'] = $old['preview'];
             } catch (Failure $e) {
-                $r = ['error'=>$e->getMessage()];
+                $r = ['error'=>Activity::reason($e)];
+                if ($r['error'] !== 'missing') $firstError = $firstError ?: $r['error'];
             }
             $this->query("REPLACE INTO {$this->p}ocn_releases VALUES ('$key',UTC_TIMESTAMP()," . $this->quote(json_encode($r, JSON_THROW_ON_ERROR)) . ")");
+            if (!$automatic || isset($r['error'])) {
+                $activity->record('refresh', $key, $items[$key]['version'], $r['version'] ?? '', $r['error'] ?? '');
+            }
         }
+        if ($automatic && $firstError) throw new Failure($firstError);
     }
 
     public function preview(string $code, string $revision): void {
@@ -284,6 +312,13 @@ final class Components {
     }
 
     private function change(string $code, string $revision, bool $undo, bool $preview = false): void {
+        $row = array_column($this->listing(), null, 'code')[$code] ?? throw new Failure('changed');
+        (new Activity($this->db))->track($preview ? 'preview' : ($undo ? 'restore' : 'update'),
+            $code, $row['current'], $undo ? $row['previous'] : $row['latest'],
+            fn() => $this->executeChange($code, $revision, $undo, $preview));
+    }
+
+    private function executeChange(string $code, string $revision, bool $undo, bool $preview): void {
         $lock = hash('sha256', DB_DATABASE . ':' . $this->p . 'ocn_updater');
         if ((int)$this->query("SELECT GET_LOCK('$lock',0) AS ok")->row['ok'] !== 1) throw new Failure('busy');
         $temp = false;

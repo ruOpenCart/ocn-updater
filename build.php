@@ -16,7 +16,7 @@ if (!$target || !str_contains(file_get_contents($target.'/system/startup.php'), 
     throw new RuntimeException('Expected staged RE2 with OCN Admin ' . \OcnUpdater\Updater::ADMIN_TARGET);
 }
 $paths = [
-    'admin/controller/ocn/fixes.php', 'image/catalog/ocn-re.png',
+    'admin/controller/ocn/fixes.php', 'image/catalog/ocn-re.png', 'cron.php',
     'extension/ocn_admin/admin/controller/event/sidebar.php',
     'extension/ocn_admin/admin/controller/other/admin.php',
     'extension/ocn_admin/admin/language/en-gb/other/admin.php',
@@ -47,7 +47,7 @@ foreach (['admin/controller/other/updater.php','system/library/updater.php','ins
 foreach (new RecursiveIteratorIterator(new RecursiveDirectoryIterator($src, FilesystemIterator::SKIP_DOTS)) as $f) {
     $file = str_replace('\\','/', $f->getPathname());
     $name = substr($file,strlen($src));
-    if ($f->isLink() || !preg_match('~^(?:install\.json|(?:admin|system)/[a-z0-9_/-]+\.(?:php|twig|css|js))$~D',$name)) throw new RuntimeException($name);
+    if ($f->isLink() || !preg_match('~^(?:install\.json|catalog/controller/cron/updater\.php|(?:admin|system)/[a-z0-9_/-]+\.(?:php|twig|css|js))$~D',$name)) throw new RuntimeException($name);
     $bytes = str_replace("\r\n","\n",file_get_contents($file));
     if (str_ends_with($name,'.php')) PhpToken::tokenize($bytes,TOKEN_PARSE);
     $zip[$name] = $bytes;

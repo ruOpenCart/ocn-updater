@@ -63,6 +63,7 @@ final class Updater {
             str_starts_with($name, 'image/') => [DIR_IMAGE, substr($name, 6)],
             str_starts_with($name, 'extension/') => [DIR_EXTENSION, substr($name, 10)],
             $name === self::ARCHIVE => [DIR_STORAGE, 'marketplace/ocn_admin.ocmod.zip'],
+            $name === 'cron.php' => [DIR_OPENCART, 'cron.php'],
             default => [DIR_SYSTEM, 'startup.php']
         };
         $base = realpath($root);
@@ -282,11 +283,13 @@ final class Updater {
     }
 
     public function apply(): void {
-        $this->run(false);
+        require_once __DIR__ . '/activity.php';
+        (new Activity($this->db))->track('apply', 're', self::FROM, self::TO, fn() => $this->run(false));
     }
 
     public function rollback(): void {
-        $this->run(true);
+        require_once __DIR__ . '/activity.php';
+        (new Activity($this->db))->track('rollback', 're', self::TO, self::FROM, fn() => $this->run(true));
     }
 
     private function run(bool $undo): void {
