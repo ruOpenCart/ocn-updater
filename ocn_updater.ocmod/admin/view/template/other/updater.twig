@@ -1,0 +1,100 @@
+{{ header }}{{ column_left }}
+<div id="content">
+  <div class="page-header">
+    <div class="container-fluid">
+      <h1>{{ text_center }}</h1>
+      <ol class="breadcrumb">
+        <li class="breadcrumb-item"><a href="{{ home }}">{{ text_home }}</a></li>
+        <li class="breadcrumb-item active" aria-current="page">{{ text_center }}</li>
+      </ol>
+    </div>
+  </div>
+  <div class="container-fluid pb-4">
+    {% if notice %}
+      <div class="alert {{ notice starts with 'success_' ? 'alert-success' : 'alert-danger' }}" role="alert">{{ _context[notice] }}</div>
+    {% endif %}
+    {% if inspection_failed %}
+      <div class="alert alert-danger" role="alert">{{ error_inspect }}</div>
+      <a class="btn btn-outline-primary" href="{{ refresh }}">{{ button_refresh }}</a>
+    {% else %}
+      <section class="card mb-3" aria-labelledby="updater-state">
+        <div class="card-body">
+          <div class="d-flex flex-wrap gap-3 align-items-start justify-content-between">
+            <div>
+              <h2 class="h4" id="updater-state">{{ _context['state_' ~ report.state] }}</h2>
+              <p class="mb-2">{{ _context['help_' ~ report.state] }}</p>
+            </div>
+            <a class="btn btn-outline-primary" href="{{ refresh }}"><i class="fa-solid fa-rotate" aria-hidden="true"></i> {{ button_refresh }}</a>
+          </div>
+          <dl class="row gy-3 mb-0">
+            {% for field in ['current','target','backup'] %}
+              <div class="col-12 col-md-4">
+                <dt class="text-body-secondary fw-normal">{{ _context['text_' ~ field] }}</dt>
+                <dd class="fs-5 mb-0 text-break">{{ report[field] ? report[field]|escape : text_none }}</dd>
+              </div>
+            {% endfor %}
+          </dl>
+        </div>
+      </section>
+      <div class="row g-3">
+        <div class="col-12 col-xl-8">
+          <section class="card mb-3" aria-labelledby="updater-checks">
+            <h2 class="card-header h5" id="updater-checks">{{ text_checks }}</h2>
+            <ul class="list-group list-group-flush">
+              {% for check in report.checks %}
+                <li class="list-group-item py-3">
+                  <div class="d-flex gap-2 flex-wrap align-items-center">
+                    <span class="badge {{ check.ok ? 'text-bg-success' : 'text-bg-danger' }}">{{ check.ok ? text_pass : text_fail }}</span>
+                    <strong class="text-break">{{ check.label|escape }}</strong>
+                  </div>
+                  {% if check.detail %}<div class="mt-1 text-break">{{ check.detail|escape }}</div>{% endif %}
+                </li>
+              {% else %}
+                <li class="list-group-item">{{ text_no_checks }}</li>
+              {% endfor %}
+            </ul>
+          </section>
+          <details class="card mb-3">
+            <summary class="card-header fw-semibold">{{ text_files }} ({{ report.files|length }})</summary>
+            <ul class="list-group list-group-flush">
+              {% for file in report.files %}<li class="list-group-item"><code class="text-break">{{ file|escape }}</code></li>{% endfor %}
+            </ul>
+          </details>
+          <details class="card mb-3">
+            <summary class="card-header fw-semibold">{{ text_components }} ({{ report.components|length }})</summary>
+            <ul class="list-group list-group-flush">
+              {% for component in report.components %}
+                <li class="list-group-item d-flex flex-wrap justify-content-between gap-2">
+                  <span class="text-break">{{ component.code|escape }}</span><strong class="text-break">{{ component.version|escape }}</strong>
+                </li>
+              {% endfor %}
+            </ul>
+          </details>
+        </div>
+        <div class="col-12 col-xl-4">
+          <section class="card" aria-labelledby="updater-actions">
+            <h2 class="card-header h5" id="updater-actions">{{ text_safety }}</h2>
+            <div class="card-body">
+              <p>{{ text_local }}</p>
+              <p>{{ text_copy }}</p>
+              {% if not modify %}
+                <p class="alert alert-info mb-0">{{ text_read_only }}</p>
+              {% endif %}
+              {% for action, url in actions %}
+                <form method="post" action="{{ url }}" class="border-top pt-3 mt-3">
+                  <input type="hidden" name="revision" value="{{ revision }}"/>
+                  <div class="form-check mb-3">
+                    <input type="checkbox" class="form-check-input" id="confirm-{{ action }}" name="confirm" value="1" required/>
+                    <label class="form-check-label" for="confirm-{{ action }}">{{ _context['confirm_' ~ action] }}</label>
+                  </div>
+                  <button class="btn {{ action == 'apply' ? 'btn-primary' : 'btn-outline-danger' }} w-100 text-wrap" type="submit">{{ _context['button_' ~ action] }}</button>
+                </form>
+              {% endfor %}
+            </div>
+          </section>
+        </div>
+      </div>
+    {% endif %}
+  </div>
+</div>
+{{ footer }}
