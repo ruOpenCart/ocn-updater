@@ -143,6 +143,12 @@
                   {% set color = row.state == 'available' ? 'primary' : (row.state == 'current' ? 'success' : (row.state in ['unchecked','newer','manual'] ? 'secondary' : 'warning')) %}
                   <span class="badge text-bg-{{ color }} text-wrap" data-state="{{ row.state|escape }}">{{ _context['pkg_' ~ row.state] }}</span>
                   {% if row.checked %}<small class="d-block text-body-secondary mt-1">{{ row.checked|escape }} UTC</small>{% endif %}
+                  {% if row.migration %}
+                    <div class="small mt-2 fw-semibold">{{ text_schema }}</div>
+                    <ul class="small ps-3 mb-0 text-break">
+                      {% for step in row.migration %}<li>{{ step|escape }}</li>{% endfor %}
+                    </ul>
+                  {% endif %}
                 </td>
                 <td class="d-block d-lg-table-cell text-break">
                   <span class="d-lg-none fw-semibold">{{ col_backup }} </span>
@@ -151,7 +157,14 @@
                   {% else %}—{% endif %}
                 </td>
                 <td class="d-block d-lg-table-cell">
-                  {% if modify and (row.can_update or row.can_restore) %}
+                  {% if modify and (row.can_preview or row.can_update or row.can_restore) %}
+                    {% if row.can_preview %}
+                      <form method="post" action="{{ component_actions.preview }}" data-action="preview" class="mb-1">
+                        <input type="hidden" name="code" value="{{ row.code|escape }}"/>
+                        <input type="hidden" name="revision" value="{{ row.revision|escape }}"/>
+                        <button class="btn btn-sm btn-outline-primary text-wrap" type="submit">{{ button_preview }}</button>
+                      </form>
+                    {% endif %}
                     {% for key in ['update','restore'] %}
                       {% if row['can_' ~ key] %}
                         <details class="mb-1">
@@ -160,6 +173,7 @@
                             <input type="hidden" name="code" value="{{ row.code|escape }}"/>
                             <input type="hidden" name="revision" value="{{ row.revision|escape }}"/>
                             <p class="fw-semibold text-break">{{ row.name|escape }} · {{ row.current|escape }} → {{ key == 'update' ? row.latest|escape : row.previous|escape }}</p>
+                            {% if key == 'restore' %}<p class="small text-body-secondary">{{ text_restore_data }}</p>{% endif %}
                             <div class="form-check mb-2">
                               <input class="form-check-input" type="checkbox" required id="confirm-{{ key }}-{{ row.code|escape }}" name="confirm" value="1"/>
                               <label class="form-check-label" for="confirm-{{ key }}-{{ row.code|escape }}">{{ _context['confirm_' ~ key] }}</label>

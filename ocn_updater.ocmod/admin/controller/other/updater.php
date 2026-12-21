@@ -82,13 +82,13 @@ class Updater extends \Opencart\System\Engine\Controller {
 					$row['url'] = '';
 				}
 				if (in_array($row['code'], ['re', 'ocn_updater'], true)) {
-					$row['can_update'] = $row['can_restore'] = false;
+					$row['can_preview'] = $row['can_update'] = $row['can_restore'] = false;
 				}
 			}
 			unset($row);
 			$data['components'] = $rows;
 			if ($data['modify']) {
-				foreach (['refresh', 'update', 'restore'] as $action) {
+				foreach (['refresh', 'preview', 'update', 'restore'] as $action) {
 					$data['component_actions'][$action] = $this->url->link(self::ROUTE . '.' . $action, $query);
 				}
 			}
@@ -152,6 +152,10 @@ class Updater extends \Opencart\System\Engine\Controller {
 		$this->componentAction('refresh');
 	}
 
+	public function preview(): void {
+		$this->componentAction('preview');
+	}
+
 	public function update(): void {
 		$this->componentAction('update');
 	}
@@ -183,7 +187,7 @@ class Updater extends \Opencart\System\Engine\Controller {
 			if ($action === 'refresh') {
 				$service->refresh($code);
 				$notice = 'success_refresh';
-			} elseif (($this->request->post['confirm'] ?? null) !== '1') {
+			} elseif ($action !== 'preview' && ($this->request->post['confirm'] ?? null) !== '1') {
 				$notice = 'error_confirm';
 			} else {
 				$row = $rows[$code];
@@ -195,7 +199,7 @@ class Updater extends \Opencart\System\Engine\Controller {
 			}
 		} catch (\Throwable $e) {
 			$error = $e instanceof \RuntimeException ? $e->getMessage() : '';
-			$allowed = ['network', 'missing', 'rate_limit', 'unverified', 'incompatible', 'conflict', 'busy', 'backup', 'changed', 'failed', 'recovery'];
+			$allowed = ['network', 'missing', 'rate_limit', 'unverified', 'incompatible', 'conflict', 'busy', 'backup', 'changed', 'failed', 'recovery', 'schema', 'data'];
 			$notice = 'package_error_' . (in_array($error, $allowed, true) ? $error : 'failed');
 		}
 

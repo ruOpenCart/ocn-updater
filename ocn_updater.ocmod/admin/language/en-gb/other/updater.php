@@ -41,7 +41,13 @@ $_['error_apply'] = 'Could not complete the update. Check the store and backup b
 $_['error_rollback'] = 'Could not complete rollback. Keep the backup and review the store status.';
 
 $_['text_network'] = 'When you select Check GitHub, the store server requests release information from ruOpenCart repositories. GitHub sees the server IP address and requested repositories. Opening this page sends no requests to GitHub.';
-$_['text_component_backup'] = 'Update one package at a time. The center backs up the package before replacement. Make a full backup of your store and database first. For RE and Update Center itself, only release links are available.';
+$_['text_component_backup'] = 'Preview downloads the package and checks database changes without installing it. Only reversible schema changes are supported. Back up the entire store and database before updating. The center keeps one backup per updated package. For RE and the center itself, only release links are available.';
+$_['button_preview'] = 'Preview';
+$_['text_schema'] = 'Database schema';
+$_['text_restore_data'] = 'The center blocks rollback if it would discard data in new columns or tables.';
+$_['success_preview'] = 'Package checked. Review the plan in the component row before updating.';
+$_['package_error_schema'] = 'This upgrade path or database schema change is unsupported. Check the release requirements.';
+$_['package_error_data'] = 'Rollback blocked. New columns or tables contain data. Back up the data and arrange a transfer before rolling back.';
 $_['text_checking'] = 'Checking';
 $_['text_release'] = 'Release';
 $_['button_github'] = 'Check GitHub';

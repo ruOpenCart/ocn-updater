@@ -108,7 +108,7 @@ foreach (['ru-ru', 'en-gb'] as $locale) {
 	$controller->index();
 	checkUI($db->ru === ($locale === 'ru-ru') && $db->componentRu === $db->ru, 'Service language');
 	checkUI(!$db->componentCalls && str_contains($response->output, 'OpenCart 4.1.0.4') && str_contains($response->output, 'id="ocn-component-refresh"'), 'Network checks are opt-in');
-	checkUI(substr_count($response->output, 'data-action="update"') === 2, 'No automatic RE or self update');
+	checkUI(substr_count($response->output, 'data-action="preview"') === 2 && !str_contains($response->output, 'data-action="update"'), 'Preview first, no automatic RE or self update');
 	checkUI(str_contains($response->output, '&lt;slider&gt;') && !str_contains($response->output, 'example.invalid'), 'Escaped component and filtered URL');
 	checkUI(str_contains($response->output, 'updater.apply&amp;user_token=') && !str_contains($response->output, '<script>'), 'Local form and escaped fields');
 	$request->post = ['revision' => $load->values['revision']];
@@ -121,12 +121,14 @@ foreach (['ru-ru', 'en-gb'] as $locale) {
 		checkUI(!str_contains($response->output, '<form'), 'Read only');
 		$controller->apply();
 		$controller->refresh();
+		$controller->preview();
 		checkUI(!$db->componentCalls && $response->status === 403, 'Insufficient permissions');
 	}
 	$user->denied = '';
 	$request->server['REQUEST_METHOD'] = 'GET';
 	$controller->apply();
 	$controller->refresh();
+	$controller->preview();
 	checkUI(!$db->componentCalls && $response->status === 405, 'POST required');
 	$request->server['REQUEST_METHOD'] = 'POST';
 	unset($request->get['user_token']);
@@ -164,6 +166,18 @@ foreach (['ru-ru', 'en-gb'] as $locale) {
 	checkUI($db->componentCalls === [['refresh', ''], ['refresh', 'ocn_slider']], 'Only explicit requests');
 	unset($request->server['HTTP_X_REQUESTED_WITH']);
 	$db->componentCalls = [];
+	$request->post['revision'] = 'stale';
+	$controller->preview();
+	$request->post['revision'] = 'initial';
+	$request->post['confirm'] = '1';
+	$controller->update();
+	checkUI(!$db->componentCalls, 'Reject stale preview or update without preview');
+	unset($request->post['confirm']);
+	$controller->preview();
+	checkUI($response->status === 303 && $db->componentCalls === [['preview', 'ocn_slider', 'initial']], 'Preview with revision only');
+	$controller->index();
+	checkUI(str_contains($response->output, '&lt;plan&gt;') && substr_count($response->output, 'data-action="update"') === 1, 'Show escaped plan and allow confirmation');
+	$db->componentCalls = [];
 	$request->post['revision'] = 'first';
 	$controller->update();
 	checkUI($session->data['ocn_updater_package_notice'] === 'error_confirm', 'Update confirmation');
@@ -177,7 +191,7 @@ foreach (['ru-ru', 'en-gb'] as $locale) {
 	$controller->update();
 	checkUI(!$db->componentCalls, 'Reject forged codes and stale revision');
 	$request->post['revision'] = 'first';
-	foreach (['network', 'missing', 'rate_limit', 'unverified', 'incompatible', 'conflict', 'busy', 'backup', 'changed', 'failed', 'recovery', 'internal detail'] as $failure) {
+	foreach (['network', 'missing', 'rate_limit', 'unverified', 'incompatible', 'conflict', 'busy', 'backup', 'changed', 'failed', 'recovery', 'schema', 'data', 'internal detail'] as $failure) {
 		$db->fail = $failure;
 		$controller->update();
 		$controller->index();

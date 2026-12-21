@@ -15,7 +15,7 @@ class Components {
 				'code' => $code, 'name' => '<slider>', 'current' => '1.0.0', 'latest' => '1.0.1',
 				'url' => $code === 'ocn_wall' ? 'https://example.invalid/file' : 'https://github.com/ruOpenCart/ocn-slider/releases/tag/v1.0.1',
 				'state' => 'available', 'checked' => '2026-01-01 12:30', 'backup' => '', 'previous' => '',
-				'revision' => 'first', 'can_update' => true, 'can_restore' => false
+				'revision' => 'initial', 'can_preview' => true, 'can_update' => false, 'can_restore' => false, 'migration' => []
 			];
 		}
 	}
@@ -29,6 +29,13 @@ class Components {
 
 	public function refresh(string $code = ''): void {
 		$this->fixture->componentCalls[] = ['refresh', $code];
+	}
+
+	public function preview(string $code, string $revision): void {
+		$this->fixture->componentCalls[] = ['preview', $code, $revision];
+		$this->fixture->items[$code] = array_replace($this->fixture->items[$code], [
+			'revision' => 'first', 'can_preview' => false, 'can_update' => true, 'migration' => ['<plan>']
+		]);
 	}
 
 	public function update(string $code, string $revision): void {
