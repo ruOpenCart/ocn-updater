@@ -294,6 +294,11 @@ final class Updater {
         }
         try {
             $abort = ignore_user_abort(true);
+            $prefix = DB_PREFIX;
+            if ($this->sql("SELECT 1 FROM information_schema.tables WHERE table_schema=DATABASE() AND table_name='{$prefix}ocn_snapshots'")->row
+                && $this->sql("SELECT 1 FROM {$prefix}ocn_snapshots WHERE slot='pending'")->row) {
+                throw new \RuntimeException('Restore the interrupted package first');
+            }
             $this->sql('START TRANSACTION');
             $before = $this->records(true);
             $report = $this->inspect();

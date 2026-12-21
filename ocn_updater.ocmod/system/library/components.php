@@ -1,0 +1,319 @@
+<?php
+declare(strict_types=1);
+
+namespace OcnUpdater;
+
+require_once __DIR__ . '/github.php';
+require_once __DIR__ . '/package.php';
+require_once __DIR__ . '/tree.php';
+
+use RuntimeException as Failure;
+
+final class Components {
+    private Github $github;
+    private string $p = DB_PREFIX;
+
+    public function __construct(private object $db, private bool $ru = true) {
+        $this->github = new Github();
+    }
+
+    private function query(string $sql) {
+        return $this->db->query($sql);
+    }
+
+    private function quote(string $s): string {
+        return "'" . $this->db->escape($s) . "'";
+    }
+
+    public function install(): void {
+        $this->query("CREATE TABLE IF NOT EXISTS {$this->p}ocn_releases (
+            code VARCHAR(64) PRIMARY KEY, checked DATETIME NOT NULL, report TEXT NOT NULL
+        ) ENGINE=InnoDB");
+        // A pending operation never overwrites the last successful restore point.
+        $this->query("CREATE TABLE IF NOT EXISTS {$this->p}ocn_snapshots (
+            code VARCHAR(64), slot VARCHAR(12), created DATETIME NOT NULL,
+            previous VARCHAR(64), checksum CHAR(64), payload LONGTEXT NOT NULL,
+            PRIMARY KEY(code,slot)
+        ) ENGINE=InnoDB");
+    }
+
+    private function installed(): array {
+        $all = [];
+        if (defined('OCN_RE_VERSION')) {
+            $all['re'] = ['version'=>OCN_RE_VERSION, 'name'=>'OpenCart Russian Edition'];
+        }
+        $rows = $this->query("SELECT code,name,version,extension_install_id FROM {$this->p}extension_install WHERE status=1 ORDER BY name")->rows;
+        foreach ($rows as $r) {
+            if (in_array($r['code'], $this->github->codes(), true) && $r['code'] !== 're') {
+                $all[$r['code']] = $r;
+            }
+        }
+        return $all;
+    }
+
+    private function state(string $code, string $current, array $r): string {
+        if (!$r) return 'unchecked';
+        if (isset($r['error'])) return $r['error'];
+        $latest = $r['version'];
+        if (in_array($code, ['re','ocn_language_russian'], true)) {
+            $pattern = '/^' . preg_quote(VERSION, '/') . '\.RE([1-9][0-9]*)$/D';
+            if (!preg_match($pattern, $current, $a) || !preg_match($pattern, $latest, $b)) return 'incompatible';
+            $cmp = $a[1] <=> $b[1];
+        } else {
+            if (!preg_match('/^\d+\.\d+\.\d+(?:-(?:alpha|beta|rc)\.\d+)?$/iD', $current)) return 'incompatible';
+            $cmp = version_compare($current, $latest);
+        }
+        if ($cmp >= 0) return $cmp ? 'newer' : 'current';
+        if (in_array($code, ['re','ocn_updater'], true)) return 'manual';
+        return !empty($r['sha256']) ? 'available' : 'unverified';
+    }
+
+    private function pending(): array {
+        return $this->query("SELECT code FROM {$this->p}ocn_snapshots WHERE slot='pending'")->rows;
+    }
+
+    public function listing(): array {
+        // RE installs packages via SQL and beta.1 predates these tables.
+        if (count($this->query("SELECT table_name FROM information_schema.tables WHERE table_schema=DATABASE()
+            AND table_name IN ('{$this->p}ocn_releases','{$this->p}ocn_snapshots')")->rows) !== 2) $this->install();
+        $reports = array_column($this->query("SELECT * FROM {$this->p}ocn_releases")->rows, null, 'code');
+        $backups = array_column($this->query("SELECT code,created,previous,checksum,slot FROM {$this->p}ocn_snapshots ORDER BY slot")->rows, null, 'code');
+        $pending = $this->pending();
+        $rows = [];
+        foreach ($this->installed() as $code => $item) {
+            $cache = $reports[$code] ?? [];
+            $release = json_decode($cache['report'] ?? '[]', true, 8, JSON_THROW_ON_ERROR);
+            $b = $backups[$code] ?? [];
+            $recovery = ($b['slot'] ?? '') === 'pending';
+            $state = $recovery ? 'recovery' : $this->state($code, $item['version'], $release);
+            $rows[] = [
+                'code'=>$code, 'name'=>$item['name'] ?? $code,
+                'current'=>$item['version'], 'latest'=>$release['version'] ?? '',
+                'url'=>$release['url'] ?? '', 'state'=>$state, 'checked'=>$cache['checked'] ?? '',
+                'backup'=>$b['created'] ?? '', 'previous'=>$b['previous'] ?? '',
+                'revision'=>hash('sha256', serialize([$item, $cache, $b])),
+                'can_update'=>!$pending && $state === 'available',
+                'can_restore'=>($recovery || (!$pending && $b)) && !in_array($code, ['re','ocn_updater'], true)
+            ];
+        }
+        return $rows;
+    }
+
+    public function refresh(string $code = ''): void {
+        $items = $this->installed();
+        if ($code !== '' && !isset($items[$code])) throw new Failure('changed');
+        foreach ($code === '' ? array_keys($items) : [$code] as $key) {
+            try {
+                $r = $this->github->latest($key);
+            } catch (Failure $e) {
+                $r = ['error'=>$e->getMessage()];
+            }
+            $this->query("REPLACE INTO {$this->p}ocn_releases VALUES ('$key',UTC_TIMESTAMP()," . $this->quote(json_encode($r, JSON_THROW_ON_ERROR)) . ")");
+        }
+    }
+
+    public function update(string $code, string $revision): void {
+        $this->change($code, $revision, false);
+    }
+
+    public function restore(string $code, string $revision): void {
+        $this->change($code, $revision, true);
+    }
+
+    private function snapshot(string $code, string $slot): array {
+        $r = $this->query("SELECT * FROM {$this->p}ocn_snapshots WHERE code='$code' AND slot='$slot'")->row;
+        if (!$r || hash('sha256', $r['payload']) !== $r['checksum']) throw new Failure('backup');
+        return json_decode($r['payload'], true, 16, JSON_THROW_ON_ERROR);
+    }
+
+    private function save(string $slot, array $j): void {
+        $bytes = json_encode($j, JSON_UNESCAPED_SLASHES | JSON_THROW_ON_ERROR);
+        $sha = hash('sha256', $bytes);
+        $this->query("REPLACE INTO {$this->p}ocn_snapshots VALUES ('{$j['code']}','$slot',UTC_TIMESTAMP()," .
+            $this->quote($j['old']['version']) . ",'$sha'," . $this->quote($bytes) . ")");
+        $this->snapshot($j['code'], $slot);
+    }
+
+    private function maintenance(?string $set = null): string {
+        $where = "store_id=0 AND code='config' AND `key`='config_maintenance'";
+        $r = $this->query("SELECT value FROM {$this->p}setting WHERE $where FOR UPDATE")->rows;
+        if (count($r) !== 1 || !in_array($r[0]['value'], ['0','1'], true)) throw new Failure('conflict');
+        if ($set !== null) $this->query("UPDATE {$this->p}setting SET value=" . $this->quote($set) . " WHERE $where");
+        return $r[0]['value'];
+    }
+
+    private function registry(string $code): array {
+        $rows = $this->query("SELECT extension_install_id,name,description,version,author,link FROM {$this->p}extension_install
+            WHERE code='$code' AND status=1 FOR UPDATE")->rows;
+        if (count($rows) !== 1) throw new Failure('changed');
+        return $rows[0];
+    }
+
+    private function prepare(string $code, bool $undo, string $temp, string $revision): array {
+        $archive = Tree::archive($code);
+        if (!is_file($archive) || filesize($archive) > 8388608) throw new Failure('conflict');
+        $current = $this->registry($code);
+        $bytes = file_get_contents($archive);
+        if ($undo) {
+            $j = $this->snapshot($code, 'last');
+            if ($j['new'] != $current || hash('sha256', $bytes) !== $j['sha']) throw new Failure('changed');
+        } else {
+            $cache = $this->query("SELECT * FROM {$this->p}ocn_releases WHERE code='$code'")->row;
+            $item = $this->installed()[$code];
+            $backup = $this->query("SELECT code,created,previous,checksum,slot FROM {$this->p}ocn_snapshots WHERE code='$code' AND slot='last'")->row;
+            if (!hash_equals($revision, hash('sha256', serialize([$item, $cache, $backup])))) throw new Failure('changed');
+            $r = json_decode($cache['report'], true, 8, JSON_THROW_ON_ERROR);
+            if ($this->state($code, $current['version'], $r) !== 'available') throw new Failure('changed');
+            $this->github->download($code, $r, $temp);
+            $pkg = new Package($temp, $code, $r['version']);
+            $new = array_replace($current, array_intersect_key($pkg->meta, array_flip(['name','description','version','author','link'])));
+            $j = ['code'=>$code,'old'=>$current,'new'=>$new,'sha'=>$r['sha256'],'before'=>base64_encode($bytes)];
+            $bytes = file_get_contents($temp);
+        }
+        $j['after'] = base64_encode($bytes);
+        $j['undo'] = $undo;
+        return $j;
+    }
+
+    private function unpack(array $j, string $temp): array {
+        $pairs = [];
+        foreach (['before'=>'old','after'=>'new'] as $k=>$key) {
+            $data = base64_decode($j[$k], true);
+            if (!$data || file_put_contents($temp, $data) !== strlen($data)) throw new Failure('backup');
+            $pairs[] = new Package($temp, $j['code'], $j[$key]['version']);
+        }
+        return $pairs;
+    }
+
+    private function paths(string $code, Package $pkg): array {
+        $paths = [$code=>true];
+        foreach ($pkg->files as $name=>$_) {
+            $path = "$code/$name";
+            if (strlen($path) > 255) throw new Failure('incompatible');
+            while (!isset($paths[$path])) {
+                $paths[$path] = true;
+                $path = dirname($path);
+            }
+        }
+        return $paths;
+    }
+
+    private function sync(array &$j, Package $old, Package $new, bool $write): void {
+        $code = $j['code'];
+        $back = $j['undo'];
+        $id = (int)$j['old']['extension_install_id'];
+        if ($this->registry($code) != $j[$back ? 'new' : 'old']) throw new Failure('changed');
+        [$src, $dst] = $back ? [$new,$old] : [$old,$new];
+        $from = $this->paths($code, $src);
+        $to = $this->paths($code, $dst);
+        $rows = $this->query("SELECT extension_path_id,path FROM {$this->p}extension_path WHERE extension_install_id=$id FOR UPDATE")->rows;
+        $paths = array_column($rows, 'extension_path_id', 'path');
+        if (count($rows) !== count($from) || array_diff_key($from, $paths)) throw new Failure('conflict');
+        if (!$back && !$write) $j['removed'] = array_diff_key($paths, $to);
+        foreach ($this->query("SELECT type,code FROM {$this->p}extension WHERE extension='$code'")->rows as $ext) {
+            $editor = "admin/controller/{$ext['type']}/{$ext['code']}.php";
+            if (isset($src->files[$editor]) && !isset($dst->files[$editor])) throw new Failure('incompatible');
+        }
+        $mods = $this->query("SELECT version,xml,status FROM {$this->p}modification WHERE extension_install_id=$id FOR UPDATE")->rows;
+        if (count($mods) !== (int)($src->xml !== '') || (bool)$src->xml !== (bool)$dst->xml) throw new Failure('conflict');
+        if ($mods) {
+            $mod = $mods[0];
+            if ($mod['xml'] !== $src->xml || $mod['version'] !== $src->meta['version']) throw new Failure('conflict');
+            $body = static fn($xml) => preg_replace('~<version>[^<]*</version>~', '', $xml);
+            if ($mod['status'] && $body($src->xml) !== $body($dst->xml)) throw new Failure('incompatible');
+            if ($write) $this->query("UPDATE {$this->p}modification SET xml=" . $this->quote($dst->xml) .
+                ",version=" . $this->quote($dst->meta['version']) . " WHERE extension_install_id=$id");
+        }
+        if (!$write) return;
+        $remove = array_diff_key($paths, $to);
+        if ($remove) $this->query("DELETE FROM {$this->p}extension_path WHERE extension_install_id=$id AND extension_path_id IN (" .
+            implode(',', array_map('intval', $remove)) . ")");
+        $values = [];
+        foreach (array_diff_key($to, $from) as $path=>$_) {
+            $key = $back ? (int)$j['removed'][$path] : 'NULL';
+            $values[] = "($key,$id," . $this->quote($path) . ")";
+        }
+        if ($values) $this->query("INSERT INTO {$this->p}extension_path (extension_path_id,extension_install_id,path) VALUES " . implode(',', $values));
+        $set = [];
+        foreach (['name','description','version','author','link'] as $field) {
+            $v = $j[$back ? 'old' : 'new'][$field];
+            $set[] = "$field=" . ($v === null ? 'NULL' : $this->quote($v));
+        }
+        $this->query("UPDATE {$this->p}extension_install SET " . implode(',', $set) . " WHERE extension_install_id=$id");
+        if ($this->registry($code) != $j[$back ? 'old' : 'new']) throw new Failure('failed');
+    }
+
+    private function finish(array $j, Package $old, Package $new, bool $cancel): void {
+        $code = $j['code'];
+        $this->query('START TRANSACTION');
+        try {
+            $this->sync($j, $old, $new, !$cancel);
+            Tree::apply($j, $old, $new, $cancel || $j['undo']);
+            $this->maintenance($j['maintenance']);
+            $this->query("DELETE FROM {$this->p}ocn_snapshots WHERE code='$code' AND slot='pending'");
+            if (!$cancel) {
+                if ($j['undo']) {
+                    $this->query("DELETE FROM {$this->p}ocn_snapshots WHERE code='$code' AND slot='last'");
+                } else {
+                    unset($j['after']);
+                    $this->save('last', $j);
+                }
+            }
+            $this->query('COMMIT');
+        } catch (\Throwable $e) {
+            $this->query('ROLLBACK');
+            throw $e;
+        }
+    }
+
+    private function change(string $code, string $revision, bool $undo): void {
+        $lock = hash('sha256', DB_DATABASE . ':' . $this->p . 'ocn_updater');
+        if ((int)$this->query("SELECT GET_LOCK('$lock',0) AS ok")->row['ok'] !== 1) throw new Failure('busy');
+        $temp = false;
+        try {
+            $row = array_column($this->listing(), null, 'code')[$code] ?? [];
+            if (empty($row[$undo ? 'can_restore' : 'can_update']) || !hash_equals($row['revision'], $revision)) throw new Failure('changed');
+            $phase = $this->query("SELECT phase FROM {$this->p}ocn_updater WHERE id=1")->row['phase'] ?? '';
+            if (in_array($phase, ['applying','undoing'], true)) throw new Failure('busy');
+            if ($phase === 'applied' && $code === 'ocn_admin') throw new Failure('conflict');
+            $temp = tempnam(sys_get_temp_dir(), 'ocn');
+            if (!$temp) throw new Failure('backup');
+            $pending = $row['state'] === 'recovery';
+            $j = $pending ? $this->snapshot($code, 'pending') : $this->prepare($code, $undo, $temp, $revision);
+            [$old,$new] = $this->unpack($j, $temp);
+            if (!$pending) {
+                if (ini_get('opcache.enable') && !ini_get('opcache.validate_timestamps') && !function_exists('opcache_invalidate')) throw new Failure('incompatible');
+                $tables = $this->query("SELECT ENGINE FROM information_schema.tables WHERE table_schema=DATABASE() AND
+                    table_name IN ('{$this->p}setting','{$this->p}extension_install','{$this->p}extension_path','{$this->p}modification','{$this->p}ocn_snapshots')
+                    AND ENGINE='InnoDB'")->rows;
+                if (count($tables) !== 5) throw new Failure('incompatible');
+                Tree::verify($code, $undo ? $new : $old);
+                $this->query('START TRANSACTION');
+                try {
+                    $this->sync($j, $old, $new, false);
+                    $j['maintenance'] = $this->maintenance('1');
+                    $this->save('pending', $j);
+                    $this->query('COMMIT');
+                } catch (\Throwable $e) {
+                    $this->query('ROLLBACK');
+                    throw $e;
+                }
+            }
+            try {
+                $this->finish($j, $old, $new, $pending && !$j['undo']);
+            } catch (\Throwable $e) {
+                if (!$this->pending()) throw $e;
+                if ($undo) throw new Failure('recovery');
+                try {
+                    $this->finish($j, $old, $new, true);
+                } catch (\Throwable) {
+                    throw new Failure('recovery');
+                }
+                throw $e;
+            }
+        } finally {
+            if ($temp && is_file($temp)) unlink($temp);
+            $this->query("SELECT RELEASE_LOCK('$lock')");
+        }
+    }
+}
