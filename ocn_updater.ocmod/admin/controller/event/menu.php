@@ -18,23 +18,43 @@ class Menu extends \Opencart\System\Engine\Controller {
 			'children' => []
 		];
 
+		$system = $ocn = false;
+		$shortcut = $item;
+		$shortcut['id'] = 'menu-ocn_updater';
+		// OpenCart restores the active branch by exact href. Keep the two entry points distinct.
+		$shortcut['href'] .= '#ocn';
+		$shortcut['name'] = '<i class="fa-solid fa-rotate float-end ms-2 lh-base" aria-hidden="true"></i>' . $item['name'];
 		foreach ($data['menus'] ?? [] as $key => $section) {
+			if (($section['id'] ?? '') === 'menu-ocn') {
+				$ocn = true;
+				if (!in_array($shortcut['href'], array_column($section['children'], 'href'), true)) {
+					// Run after sidebar filtering so this shortcut is available in both menu layouts.
+					array_unshift($data['menus'][$key]['children'], $shortcut);
+				}
+			}
 			if (($section['id'] ?? '') !== 'menu-system') {
 				continue;
 			}
+			$system = true;
 			if (!in_array($item['href'], array_column($section['children'], 'href'), true)) {
 				$data['menus'][$key]['children'][] = $item;
 			}
-			return;
 		}
 
 		// OpenCart omits System when this user has no other items in that section.
-		$data['menus'][] = [
+		if (!$system) $data['menus'][] = [
 			'id' => 'menu-system',
 			'icon' => 'fas fa-cog',
 			'name' => $this->language->get('text_system'),
 			'href' => '',
 			'children' => [$item]
+		];
+		if (!$ocn) $data['menus'][] = [
+			'id' => 'menu-ocn',
+			'icon' => 'fa-solid fa-layer-group',
+			'name' => 'OCN',
+			'href' => '',
+			'children' => [$shortcut]
 		];
 	}
 }

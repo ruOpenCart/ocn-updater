@@ -102,6 +102,8 @@ foreach (['ru-ru', 'en-gb'] as $locale) {
 	$nav->index($route, $data);
 	$nav->index($route, $data);
 	checkUI($data['menus'][0]['id'] === 'menu-system' && count($data['menus'][0]['children']) === 1, 'System menu');
+	checkUI($data['menus'][1]['id'] === 'menu-ocn' && count($data['menus'][1]['children']) === 1, 'Unique OCN shortcut');
+	checkUI($data['menus'][1]['children'][0]['href'] === $data['menus'][0]['children'][0]['href'] . '#ocn', 'Same route, independent menu branches');
 	$controller->index();
 	checkUI($db->ru === ($locale === 'ru-ru'), 'Service language');
 	checkUI(str_contains($response->output, 'updater.apply&amp;user_token=') && !str_contains($response->output, '<script>'), 'Local form and escaped fields');

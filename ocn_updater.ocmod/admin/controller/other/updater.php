@@ -129,7 +129,7 @@ class Updater extends \Opencart\System\Engine\Controller {
 			'trigger' => 'admin/view/common/column_left/before',
 			'action' => 'extension/ocn_updater/event/menu',
 			'status' => 1,
-			'sort_order' => 900
+			'sort_order' => 960
 		]);
 		$this->load->model('setting/setting');
 		$this->model_setting_setting->editSetting('other_updater', ['other_updater_status' => '1']);
