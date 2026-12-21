@@ -1,0 +1,194 @@
+<?php
+declare(strict_types=1);
+
+namespace OcnUpdater;
+
+/** Anonymous, read-only access to the public ruOpenCart release catalog. */
+final class Github {
+    private const MODULES = [
+        'ocn_privacy', 'ocn_seo', 'ocn_currency_cbr', 'ocn_captcha_yandex', 'ocn_metrika',
+        'ocn_yml', 'ocn_cdek', 'ocn_pochta', 'ocn_security', 'ocn_exchange', 'ocn_admin',
+        'ocn_wall', 'ocn_popular', 'ocn_slider', 'ocn_benefits', 'ocn_collections',
+        'ocn_footer', 'ocn_menu_builder', 'ocn_feedback', 'ocn_quick_order', 'ocn_search',
+        'ocn_promotions', 'ocn_filters', 'ocn_restock', 'ocn_updater'
+    ];
+    private const SPECIAL = [
+        'ocn_theme_ai_simple' => 'theme-ai-simple',
+        'ocn_language_russian' => 'opencart-language-russian-4',
+        're' => 'opencart'
+    ];
+    private const MAX_ZIP = 67108864;
+    private const MAX_JSON = 2097152;
+    private bool $limited = false;
+
+    /** @return list<string> */
+    public function codes(): array {
+        return array_merge(self::MODULES, array_keys(self::SPECIAL));
+    }
+
+    private function repository(string $code): string {
+        if (isset(self::SPECIAL[$code])) {
+            return self::SPECIAL[$code];
+        }
+        if (!in_array($code, self::MODULES, true)) {
+            throw new \RuntimeException('missing');
+        }
+        return str_replace('_', '-', $code);
+    }
+
+    private function coordinates(string $code, string $version): array {
+        $repo = $this->repository($code);
+        $edition = $code === 're' || $code === 'ocn_language_russian';
+        $pattern = $edition ? '/^(?:0|[1-9][0-9]*)(?:\.(?:0|[1-9][0-9]*)){3}\.RE[1-9][0-9]*$/D'
+            : '/^(?:0|[1-9][0-9]*)(?:\.(?:0|[1-9][0-9]*)){2}$/D';
+        if (strlen($version) > 64 || !preg_match($pattern, $version)) {
+            throw new \RuntimeException('missing');
+        }
+        $tag = $edition ? $version : 'v' . $version;
+        $file = $code === 're' ? "opencart-$version.zip" : "$code.ocmod.zip";
+        $base = "https://github.com/ruOpenCart/$repo/releases";
+        return ['tag' => $tag, 'file' => $file, 'url' => "$base/tag/$tag", 'asset' => "$base/download/$tag/$file"];
+    }
+
+    /** @return array{version:string,url:string,asset:string,sha256:string} */
+    public function latest(string $code): array {
+        $repo = $this->repository($code);
+        if ($this->limited) {
+            throw new \RuntimeException('rate_limit');
+        }
+        $body = $this->request("https://api.github.com/repos/ruOpenCart/$repo/releases/latest");
+        $release = json_decode($body, true, 32);
+        if (!is_array($release) || !is_string($release['tag_name'] ?? null)) {
+            throw new \RuntimeException('network');
+        }
+        $tag = $release['tag_name'];
+        $version = str_starts_with($tag, 'v') ? substr($tag, 1) : $tag;
+        $source = $this->coordinates($code, $version);
+        if (($release['draft'] ?? null) !== false || ($release['prerelease'] ?? null) !== false ||
+            $tag !== $source['tag'] || !is_array($release['assets'] ?? null)) {
+            throw new \RuntimeException('missing');
+        }
+        foreach ($release['assets'] as $asset) {
+            if (($asset['name'] ?? null) !== $source['file'] || ($asset['state'] ?? null) !== 'uploaded') {
+                continue;
+            }
+            if (($asset['browser_download_url'] ?? null) !== $source['asset'] ||
+                !is_int($asset['size'] ?? null) || $asset['size'] <= 0 || $asset['size'] > self::MAX_ZIP ||
+                !is_string($asset['digest'] ?? null) || !preg_match('/^sha256:([a-f0-9]{64})$/D', $asset['digest'], $match)) {
+                throw new \RuntimeException('unverified');
+            }
+            return ['version' => $version, 'url' => $source['url'], 'asset' => $source['asset'], 'sha256' => $match[1]];
+        }
+        throw new \RuntimeException('missing');
+    }
+
+    /** $release must come from latest() or its server-side cache. $path is an empty tempnam file. */
+    public function download(string $code, array $release, string $path): void {
+        $source = $this->coordinates($code, is_string($release['version'] ?? null) ? $release['version'] : '');
+        if (($release['url'] ?? null) !== $source['url'] || ($release['asset'] ?? null) !== $source['asset'] ||
+            !is_string($release['sha256'] ?? null) || !preg_match('/^[a-f0-9]{64}$/D', $release['sha256'])) {
+            throw new \RuntimeException('unverified');
+        }
+        if (is_link($path) || !is_file($path) || !($file = @fopen($path, 'r+b'))) {
+            throw new \RuntimeException('unverified');
+        }
+        try {
+            if (!flock($file, LOCK_EX | LOCK_NB) || (fstat($file)['size'] ?? -1) !== 0) {
+                throw new \RuntimeException('unverified');
+            }
+            try {
+                $this->request($source['asset'], $file);
+                if (!fflush($file) || !rewind($file) || fread($file, 4) !== "PK\x03\x04" || !rewind($file)) {
+                    throw new \RuntimeException('unverified');
+                }
+                $hash = hash_init('sha256');
+                if (hash_update_stream($hash, $file) !== fstat($file)['size'] ||
+                    !hash_equals($release['sha256'], hash_final($hash))) {
+                    throw new \RuntimeException('unverified');
+                }
+            } catch (\Throwable $error) {
+                ftruncate($file, 0);
+                throw $error;
+            }
+        } finally {
+            fclose($file);
+        }
+    }
+
+    /** @param resource|null $file */
+    private function request(string $url, $file = null): string {
+        if (!function_exists('curl_init')) {
+            throw new \RuntimeException('network');
+        }
+        $limit = $file ? self::MAX_ZIP : self::MAX_JSON;
+        for ($hop = 0; $hop <= 3; $hop++) {
+            $curl = curl_init($url);
+            if (!$curl) {
+                throw new \RuntimeException('network');
+            }
+            $body = '';
+            $length = 0;
+            $failed = false;
+            $options = [
+                CURLOPT_USERAGENT => 'OCN-Updater',
+                CURLOPT_HTTPHEADER => ['Accept: ' . ($file ? 'application/octet-stream' : 'application/vnd.github+json')],
+                CURLOPT_CONNECTTIMEOUT => 5,
+                CURLOPT_TIMEOUT => $file ? 90 : 12,
+                CURLOPT_FOLLOWLOCATION => false,
+                CURLOPT_SSL_VERIFYPEER => true,
+                CURLOPT_SSL_VERIFYHOST => 2,
+                CURLOPT_WRITEFUNCTION => static function ($ch, string $chunk) use ($file, $limit, &$body, &$length, &$failed): int {
+                    $bytes = strlen($chunk);
+                    $length += $bytes;
+                    if ($length > $limit) {
+                        $failed = true;
+                        return 0;
+                    }
+                    if (curl_getinfo($ch, CURLINFO_HTTP_CODE) === 200) {
+                        if (!$file) {
+                            $body .= $chunk;
+                        } elseif (fwrite($file, $chunk) !== $bytes) {
+                            $failed = true;
+                            return 0;
+                        }
+                    }
+                    return $bytes;
+                }
+            ];
+            if (defined('CURLOPT_PROTOCOLS_STR')) {
+                $options[CURLOPT_PROTOCOLS_STR] = 'https';
+            } else {
+                $options[CURLOPT_PROTOCOLS] = CURLPROTO_HTTPS;
+            }
+            if (!curl_setopt_array($curl, $options)) {
+                throw new \RuntimeException('network');
+            }
+            $ok = curl_exec($curl);
+            $status = curl_getinfo($curl, CURLINFO_HTTP_CODE);
+            if ($status === 403 || $status === 429) {
+                $this->limited = true;
+                throw new \RuntimeException('rate_limit');
+            }
+            if ($status === 404) {
+                throw new \RuntimeException('missing');
+            }
+            if (!$ok) {
+                throw new \RuntimeException($failed ? 'unverified' : 'network');
+            }
+            if ($status === 200) {
+                return $body;
+            }
+            if (!in_array($status, [301, 302, 303, 307, 308], true)) {
+                throw new \RuntimeException('network');
+            }
+            // Never follow API redirects. Signed asset links are short-lived and must not escape GitHub.
+            $url = curl_getinfo($curl, CURLINFO_REDIRECT_URL);
+            if (!$file || !is_string($url) ||
+                !preg_match('~^https://(?:release-assets|objects)\.githubusercontent\.com/[!-\x7e]+$~D', $url) ||
+                str_contains($url, '\\')) {
+                throw new \RuntimeException('unverified');
+            }
+        }
+        throw new \RuntimeException('unverified');
+    }
+}
