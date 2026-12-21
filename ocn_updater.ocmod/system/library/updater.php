@@ -96,7 +96,9 @@ final class Updater {
             'admin' => "SELECT extension_install_id,version,status FROM {$p}extension_install WHERE code='ocn_admin'",
             'active' => "SELECT extension_id FROM {$p}extension WHERE extension='ocn_admin' AND type='other' AND code='admin'",
             'paths' => "SELECT extension_path_id,extension_install_id FROM {$p}extension_path WHERE path='" . self::PATH . "'",
-            'events' => "SELECT event_id,code,`trigger`,action,status,sort_order FROM {$p}event WHERE code IN ('re_footer_version','ocn_admin_sidebar') OR action IN ('ocn/fixes.footer','extension/ocn_admin/event/sidebar') ORDER BY event_id",
+            'events' => "SELECT event_id,code,`trigger`,action,status,sort_order FROM {$p}event
+                WHERE code IN ('re_footer_version','ocn_admin_sidebar','re_no_promotion','re_no_featured')
+                OR action IN ('ocn/fixes.footer','extension/ocn_admin/event/sidebar','ocn/fixes.promotion','ocn/fixes.featured') ORDER BY event_id",
             'icon' => "SELECT setting_id,value FROM {$p}setting WHERE store_id=0 AND `key`='config_icon'",
         ] as $key => $query) {
             $out[$key] = $this->sql($query . $suffix)->rows;
@@ -257,6 +259,8 @@ final class Updater {
         if ($admin['status']) {
             $this->sql("INSERT INTO {$p}extension_path SET extension_install_id=$id,path='" . self::PATH . "'");
         }
+        $this->sql("INSERT INTO {$p}event SET code='re_no_promotion',description='Skip OpenCart recommendations in extension lists',`trigger`='admin/controller/marketplace/promotion/before',action='ocn/fixes.promotion',status=1,sort_order=100");
+        $this->sql("INSERT INTO {$p}event SET code='re_no_featured',description='Hide featured placements in the OpenCart marketplace',`trigger`='admin/view/marketplace/marketplace_list/before',action='ocn/fixes.featured',status=1,sort_order=100");
         $this->sql("INSERT INTO {$p}event SET code='re_footer_version',description='Show Russian Edition version in the admin footer',`trigger`='admin/view/common/footer/before',action='ocn/fixes.footer',status=1,sort_order=1");
         if ($before['active']) {
             $this->sql("INSERT INTO {$p}event SET code='ocn_admin_sidebar',description='OCN Admin: sidebar',`trigger`='admin/view/common/column_left/before',action='extension/ocn_admin/event/sidebar',status=1,sort_order=950");
