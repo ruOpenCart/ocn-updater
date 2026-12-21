@@ -2,7 +2,7 @@
   "name": "OCN: Updater",
   "description": "Центр обновлений Russian Edition. Переход RE1 → RE2, проверка GitHub, обновление и откат пакетов OCN.",
   "code": "ocn_updater",
-  "version": "1.0.0-beta.2",
+  "version": "1.0.0-beta.3",
   "author": "OCN",
   "link": "https://opencart.name/build/",
   "compatibility": {

@@ -6,6 +6,7 @@ namespace OcnUpdater;
 require_once __DIR__ . '/github.php';
 require_once __DIR__ . '/package.php';
 require_once __DIR__ . '/tree.php';
+require_once __DIR__ . '/schema.php';
 
 use RuntimeException as Failure;
 
@@ -78,6 +79,8 @@ final class Components {
             AND table_name IN ('{$this->p}ocn_releases','{$this->p}ocn_snapshots')")->rows) !== 2) $this->install();
         $reports = array_column($this->query("SELECT * FROM {$this->p}ocn_releases")->rows, null, 'code');
         $backups = array_column($this->query("SELECT code,created,previous,checksum,slot FROM {$this->p}ocn_snapshots ORDER BY slot")->rows, null, 'code');
+        $summary = $backups ? array_column($this->query("SELECT code,JSON_EXTRACT(payload,'$.summary') AS steps
+            FROM {$this->p}ocn_snapshots ORDER BY slot")->rows, 'steps', 'code') : [];
         $pending = $this->pending();
         $rows = [];
         foreach ($this->installed() as $code => $item) {
@@ -86,13 +89,21 @@ final class Components {
             $b = $backups[$code] ?? [];
             $recovery = ($b['slot'] ?? '') === 'pending';
             $state = $recovery ? 'recovery' : $this->state($code, $item['version'], $release);
+            $preview = ($state === 'available' && ($release['preview']['from'] ?? '') === $item['version']) ? $release['preview'] : [];
+            $language = $this->ru ? 'ru' : 'en';
+            $steps = json_decode($summary[$code] ?? '[]', true);
+            $migration = $preview[$language] ?? [];
+            foreach ($steps[$language] ?? [] as $step) {
+                $migration[] = ($this->ru ? 'Откат · ' : 'Rollback · ') . $step;
+            }
             $rows[] = [
                 'code'=>$code, 'name'=>$item['name'] ?? $code,
                 'current'=>$item['version'], 'latest'=>$release['version'] ?? '',
                 'url'=>$release['url'] ?? '', 'state'=>$state, 'checked'=>$cache['checked'] ?? '',
                 'backup'=>$b['created'] ?? '', 'previous'=>$b['previous'] ?? '',
                 'revision'=>hash('sha256', serialize([$item, $cache, $b])),
-                'can_update'=>!$pending && $state === 'available',
+                'migration'=>$migration, 'can_preview'=>!$pending && $state === 'available',
+                'can_update'=>!$pending && (bool)$preview,
                 'can_restore'=>($recovery || (!$pending && $b)) && !in_array($code, ['re','ocn_updater'], true)
             ];
         }
@@ -110,6 +121,10 @@ final class Components {
             }
             $this->query("REPLACE INTO {$this->p}ocn_releases VALUES ('$key',UTC_TIMESTAMP()," . $this->quote(json_encode($r, JSON_THROW_ON_ERROR)) . ")");
         }
+    }
+
+    public function preview(string $code, string $revision): void {
+        $this->change($code, $revision, false, true);
     }
 
     public function update(string $code, string $revision): void {
@@ -168,6 +183,7 @@ final class Components {
             $pkg = new Package($temp, $code, $r['version']);
             $new = array_replace($current, array_intersect_key($pkg->meta, array_flip(['name','description','version','author','link'])));
             $j = ['code'=>$code,'old'=>$current,'new'=>$new,'sha'=>$r['sha256'],'before'=>base64_encode($bytes)];
+            $j['report'] = $cache['report'];
             $bytes = file_get_contents($temp);
         }
         $j['after'] = base64_encode($bytes);
@@ -243,8 +259,9 @@ final class Components {
         if ($this->registry($code) != $j[$back ? 'old' : 'new']) throw new Failure('failed');
     }
 
-    private function finish(array $j, Package $old, Package $new, bool $cancel): void {
+    private function finish(array $j, Package $old, Package $new, bool $cancel, bool $resume = false): void {
         $code = $j['code'];
+        (new Schema($this->db))->apply($j['schema'] ?? [], $j['undo'] || $cancel, $resume || $cancel);
         $this->query('START TRANSACTION');
         try {
             $this->sync($j, $old, $new, !$cancel);
@@ -266,13 +283,14 @@ final class Components {
         }
     }
 
-    private function change(string $code, string $revision, bool $undo): void {
+    private function change(string $code, string $revision, bool $undo, bool $preview = false): void {
         $lock = hash('sha256', DB_DATABASE . ':' . $this->p . 'ocn_updater');
         if ((int)$this->query("SELECT GET_LOCK('$lock',0) AS ok")->row['ok'] !== 1) throw new Failure('busy');
         $temp = false;
         try {
             $row = array_column($this->listing(), null, 'code')[$code] ?? [];
-            if (empty($row[$undo ? 'can_restore' : 'can_update']) || !hash_equals($row['revision'], $revision)) throw new Failure('changed');
+            $action = $preview ? 'can_preview' : ($undo ? 'can_restore' : 'can_update');
+            if (empty($row[$action]) || !hash_equals($row['revision'], $revision)) throw new Failure('changed');
             $phase = $this->query("SELECT phase FROM {$this->p}ocn_updater WHERE id=1")->row['phase'] ?? '';
             if (in_array($phase, ['applying','undoing'], true)) throw new Failure('busy');
             if ($phase === 'applied' && $code === 'ocn_admin') throw new Failure('conflict');
@@ -288,6 +306,27 @@ final class Components {
                     AND ENGINE='InnoDB'")->rows;
                 if (count($tables) !== 5) throw new Failure('incompatible');
                 Tree::verify($code, $undo ? $new : $old);
+                $schema = new Schema($this->db);
+                if (!$undo) {
+                    $j['schema'] = $schema->plan($code, $j['old']['version'], $new->meta);
+                    $hash = hash('sha256', serialize([$j['schema'], $j['old'], hash('sha256', $j['before']), $j['sha']]));
+                    $report = json_decode($j['report'], true, 8, JSON_THROW_ON_ERROR);
+                    if ($preview) {
+                        $this->sync($j, $old, $new, false);
+                        $report['preview'] = ['hash'=>$hash,'from'=>$j['old']['version'],
+                            'ru'=>Schema::describe($j['schema'], true, false), 'en'=>Schema::describe($j['schema'], false, false)];
+                        $json = json_encode($report, JSON_UNESCAPED_UNICODE | JSON_THROW_ON_ERROR);
+                        if (strlen($json) > 65000) throw new Failure('schema');
+                        $this->query("UPDATE {$this->p}ocn_releases SET report=" . $this->quote($json) .
+                            " WHERE code='$code' AND BINARY report=" . $this->quote($j['report']));
+                        if ($this->query("SELECT report FROM {$this->p}ocn_releases WHERE code='$code'")->row['report'] !== $json) throw new Failure('changed');
+                        return;
+                    }
+                    if (($report['preview']['hash'] ?? '') !== $hash) throw new Failure('changed');
+                    unset($j['report']);
+                    $j['summary'] = ['ru'=>Schema::describe($j['schema'], true, true), 'en'=>Schema::describe($j['schema'], false, true)];
+                }
+                $schema->verify($j['schema'] ?? [], $undo);
                 $this->query('START TRANSACTION');
                 try {
                     $this->sync($j, $old, $new, false);
@@ -300,7 +339,7 @@ final class Components {
                 }
             }
             try {
-                $this->finish($j, $old, $new, $pending && !$j['undo']);
+                $this->finish($j, $old, $new, $pending && !$j['undo'], $pending);
             } catch (\Throwable $e) {
                 if (!$this->pending()) throw $e;
                 if ($undo) throw new Failure('recovery');
