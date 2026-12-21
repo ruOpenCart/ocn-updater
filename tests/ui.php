@@ -18,6 +18,8 @@ foreach (['registry', 'controller', 'config'] as $name) {
 }
 require $root . 'system/library/language.php';
 require $admin . 'controller/event/menu.php';
+require $admin . 'controller/event/header.php';
+require $admin . '../catalog/controller/cron/updater.php';
 require $admin . 'controller/other/updater.php';
 
 function checkUI(bool $ok, string $message): void {
@@ -69,6 +71,11 @@ foreach (['ru-ru', 'en-gb'] as $locale) {
 		public function editSetting($group, $values) { $this->config->set('other_updater_status', $values['other_updater_status']); }
 		public function deleteSetting($group) { $this->config->set('other_updater_status', '0'); }
 	});
+	$r->set('model_setting_cron', $crons = new class {
+		public array $rows = [];
+		public function addCron($code, $description, $cycle, $action, $status) { $this->rows[$code][] = [$cycle,$action,$status]; }
+		public function deleteCronByCode($code) { unset($this->rows[$code]); }
+	});
 	$r->set('load', $load = new class($language, $admin) {
 		public array $values;
 		private Twig\Environment $twig;
@@ -91,6 +98,41 @@ foreach (['ru-ru', 'en-gb'] as $locale) {
 	$controller->install();
 	$controller->install();
 	checkUI(count($events->rows['ocn_updater_system_menu']) === 1, 'Unique menu event');
+	checkUI(count($events->rows['ocn_updater_header']) === 1 && !$crons->rows, 'Header and opt-in cron');
+	$header = new \Opencart\Admin\Controller\Extension\OcnUpdater\Event\Header($r);
+	$html = '<li id="nav-notification">';
+	$heading = 'common/header';
+	$head = ['logged'=>true];
+	$header->index($heading, $head, $html);
+	checkUI(!str_contains($html, 'ocn-updater-alert'), 'No header badge without updates');
+	$db->available = 3;
+	$user->access = false;
+	$header->index($heading, $head, $html);
+	checkUI(!str_contains($html, 'ocn-updater-alert'), 'Header permission');
+	$user->access = true;
+	$header->index($heading, $head, $html);
+	$header->index($heading, $head, $html);
+	checkUI(substr_count($html, 'ocn-updater-alert') === 1 && str_contains($html, '#ocn-components') && str_contains($html, '>3<'), 'Header badge');
+	$request->post = ['enabled'=>'1'];
+	$user->denied = 'marketplace/installer';
+	$controller->schedule();
+	$user->denied = '';
+	$request->get['user_token'] = 'bad';
+	$controller->schedule();
+	checkUI(!$crons->rows && !isset($db->scheduled), 'Schedule ACL and token');
+	$request->get['user_token'] = $token;
+	$controller->schedule();
+	$controller->schedule();
+	checkUI($db->scheduled && $crons->rows['ocn_updater_daily'] === [['hour','extension/ocn_updater/cron/updater',true]], 'Unique cron');
+	$cron = new \Opencart\Catalog\Controller\Extension\OcnUpdater\Cron\Updater($r);
+	$cron->index();
+	checkUI(!isset($db->daily), 'No direct checks');
+	$cron->index(1, 'ocn_updater_daily', 'hour');
+	checkUI($db->daily, 'Cron dispatch');
+	$request->post = ['enabled'=>'0'];
+	$controller->schedule();
+	checkUI(!$db->scheduled && !$crons->rows, 'Disable schedule');
+	$request->post = [];
 	$db->calls = [];
 	$nav = new Menu($r);
 	$route = 'common/column_left';
@@ -107,6 +149,7 @@ foreach (['ru-ru', 'en-gb'] as $locale) {
 	checkUI($data['menus'][1]['children'][0]['href'] === $data['menus'][0]['children'][0]['href'] . '#ocn', 'Same route, independent menu branches');
 	$controller->index();
 	checkUI($db->ru === ($locale === 'ru-ru') && $db->componentRu === $db->ru, 'Service language');
+	checkUI(str_contains($response->output, 'updater.schedule') && str_contains($response->output, $language->get('package_error_interrupted')), 'Schedule and error log');
 	checkUI(!$db->componentCalls && str_contains($response->output, 'OpenCart 4.1.0.4') && str_contains($response->output, 'id="ocn-component-refresh"'), 'Network checks are opt-in');
 	checkUI(substr_count($response->output, 'data-action="preview"') === 2 && !str_contains($response->output, 'data-action="update"'), 'Preview first, no automatic RE or self update');
 	checkUI(str_contains($response->output, '&lt;slider&gt;') && !str_contains($response->output, 'example.invalid'), 'Escaped component and filtered URL');
@@ -214,7 +257,10 @@ foreach (['ru-ru', 'en-gb'] as $locale) {
 	$controller->index();
 	checkUI(!str_contains($response->output, 'updater.rollback') && !str_contains($response->output, 'internal detail'), 'Inspection fails closed');
 	$request->get['route'] = 'extension/other.uninstall';
+	$request->post = ['enabled'=>'1'];
+	$controller->schedule();
 	$controller->uninstall();
+	checkUI(!$db->scheduled && !$crons->rows, 'Remove scheduled task on uninstall');
 	checkUI(!$events->rows && !$config->get('other_updater_status'), 'Uninstall');
 	echo $locale . " UI checks passed\n";
 }

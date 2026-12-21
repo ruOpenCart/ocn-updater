@@ -88,6 +88,77 @@
         </div>
       </div>
     {% endif %}
+    <section class="card mt-3" id="ocn-activity" aria-labelledby="ocn-activity-title">
+      <h2 class="card-header h5" id="ocn-activity-title">{{ text_monitoring }}</h2>
+      <div class="card-body">
+        {% if schedule_notice %}
+          <div class="alert {{ schedule_notice == 'success_schedule' ? 'alert-success' : 'alert-danger' }}" role="alert">{{ _context[schedule_notice] }}</div>
+        {% endif %}
+        {% if activity_failed %}
+          <p class="alert alert-warning mb-0">{{ error_activity }}</p>
+        {% else %}
+          <div class="d-flex flex-wrap align-items-center gap-3">
+            {% if schedule_action %}
+              <form class="d-flex flex-wrap align-items-center gap-2" action="{{ schedule_action }}" method="post">
+                <label class="fw-semibold" for="ocn-daily">{{ text_daily }}</label>
+                <select class="form-select w-auto" name="enabled" id="ocn-daily" aria-describedby="ocn-cron-note">
+                  <option value="0"{% if not schedule.enabled %} selected{% endif %}>{{ text_daily_off }}</option>
+                  <option value="1"{% if schedule.enabled %} selected{% endif %}>{{ text_daily_on }}</option>
+                </select>
+                <button class="btn btn-primary" type="submit">{{ button_save_daily }}</button>
+              </form>
+            {% else %}
+              <span>{{ text_daily }} · {{ schedule.enabled ? text_daily_on : text_daily_off }}</span>
+            {% endif %}
+            <span class="text-body-secondary">{{ text_last_daily }} · {{ schedule.last ? schedule.last|escape ~ ' UTC' : '—' }}</span>
+            {% if schedule.enabled and schedule.next %}
+              <span class="text-body-secondary">{{ text_next_daily }} · {{ schedule.next|escape }} UTC</span>
+            {% endif %}
+          </div>
+          <p id="ocn-cron-note" class="form-text mt-2">{{ text_cron_note }}</p>
+          {% for kind, records in {'history': history, 'errors': errors} %}
+            <details class="border-top pt-2 mt-2">
+              <summary class="fw-semibold">{{ _context['text_' ~ kind] }} ({{ records|length }})</summary>
+              {% if records %}
+                <div class="table-responsive">
+                  <table class="table table-hover align-middle mt-2 mb-0">
+                    <caption class="caption-top small">{{ text_recent }}</caption>
+                    <thead>
+                      <tr><th>{{ text_date }} UTC</th><th>{{ col_action }}</th><th>{{ col_name }}</th><th>{{ text_versions }}</th><th>{{ col_status }}</th></tr>
+                    </thead>
+                    <tbody>
+                      {% for record in records %}
+                        <tr>
+                          <td class="text-nowrap">{{ record.created|escape }}</td>
+                          <td>{{ _context['activity_' ~ record.action] ?? record.action|escape }}</td>
+                          <td class="text-break">{{ record.code == 'all' ? text_all_components : record.code|escape }}</td>
+                          <td>
+                            {% if record.action == 'schedule' %}
+                              {{ record.after == '1' ? text_daily_on : text_daily_off }}
+                            {% else %}
+                              {{ record.before|escape ?: '—' }}{% if record.after %} → {{ record.after|escape }}{% endif %}
+                            {% endif %}
+                          </td>
+                          <td>
+                            {% if record.error %}
+                              <span class="text-danger-emphasis">{{ _context['package_error_' ~ record.error] ?? package_error_failed }}</span>
+                            {% else %}
+                              <span class="text-success-emphasis">{{ text_completed }}</span>
+                            {% endif %}
+                          </td>
+                        </tr>
+                      {% endfor %}
+                    </tbody>
+                  </table>
+                </div>
+              {% else %}
+                <p class="mt-2 mb-0 text-body-secondary">{{ text_no_entries }}</p>
+              {% endif %}
+            </details>
+          {% endfor %}
+        {% endif %}
+      </div>
+    </section>
     <section class="card mt-3 mb-3" id="ocn-components" aria-labelledby="ocn-components-title">
       <h2 class="card-header h5" id="ocn-components-title">{{ text_components }} ({{ components|length }})</h2>
       <div class="card-body">

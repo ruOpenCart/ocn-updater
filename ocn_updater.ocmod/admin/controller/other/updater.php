@@ -4,6 +4,27 @@ namespace Opencart\Admin\Controller\Extension\OcnUpdater\Other;
 class Updater extends \Opencart\System\Engine\Controller {
 	private const ROUTE = 'extension/ocn_updater/other/updater';
 	private const MENU = 'ocn_updater_system_menu';
+	private const HEADER = 'ocn_updater_header';
+	private const CRON = 'ocn_updater_daily';
+
+	private function activity(): \OcnUpdater\Activity {
+		require_once DIR_EXTENSION . 'ocn_updater/system/library/activity.php';
+
+		return new \OcnUpdater\Activity($this->db);
+	}
+
+	private function registerHeader(): void {
+		$this->load->model('setting/event');
+		$this->model_setting_event->deleteEventByCode(self::HEADER);
+		$this->model_setting_event->addEvent([
+			'code' => self::HEADER,
+			'description' => 'OCN: Available updates',
+			'trigger' => 'admin/view/common/header/after',
+			'action' => 'extension/ocn_updater/event/header',
+			'status' => 1,
+			'sort_order' => 970
+		]);
+	}
 
 	private function service(): \OcnUpdater\Updater {
 		require_once DIR_EXTENSION . 'ocn_updater/system/library/updater.php';
@@ -96,10 +117,55 @@ class Updater extends \Opencart\System\Engine\Controller {
 			$data['components_failed'] = true;
 		}
 
+		$data['schedule_notice'] = $this->session->data['ocn_updater_schedule_notice'] ?? '';
+		unset($this->session->data['ocn_updater_schedule_notice']);
+		try {
+			$activity = $this->activity();
+			$activity->install();
+			$data['schedule'] = $activity->settings();
+			$data['history'] = $activity->history();
+			$data['errors'] = $activity->history(true);
+			if ($data['modify']) {
+				$data['schedule_action'] = $this->url->link(self::ROUTE . '.schedule', $query);
+			}
+		} catch (\Throwable) {
+			$data['activity_failed'] = true;
+		}
+
 		$data['header'] = $this->load->controller('common/header');
 		$data['column_left'] = $this->load->controller('common/column_left');
 		$data['footer'] = $this->load->controller('common/footer');
 		$this->response->setOutput($this->load->view(self::ROUTE, $data));
+	}
+
+	public function schedule(): void {
+		if (!$this->canPost()) {
+			return;
+		}
+		$choice = $this->request->post['enabled'] ?? null;
+		$notice = 'error_schedule';
+		if (in_array($choice, ['0', '1'], true)) {
+			try {
+				$activity = $this->activity();
+				$activity->install();
+				$this->registerHeader();
+				$this->load->model('setting/cron');
+				if ($choice === '0') {
+					$activity->schedule(false);
+				}
+				$this->model_setting_cron->deleteCronByCode(self::CRON);
+				if ($choice === '1') {
+					// OpenCart may run slightly early. The service gates requests to one per day.
+					$this->model_setting_cron->addCron(self::CRON, 'OCN: Daily GitHub release check', 'hour', 'extension/ocn_updater/cron/updater', true);
+					$activity->schedule(true);
+				}
+				$notice = 'success_schedule';
+			} catch (\Throwable) {
+				$notice = 'error_schedule';
+			}
+		}
+		$this->session->data['ocn_updater_schedule_notice'] = $notice;
+		$this->response->redirect($this->url->link(self::ROUTE, 'user_token=' . $this->session->data['user_token']) . '#ocn-activity', 303);
 	}
 
 	public function apply(): void {
@@ -227,6 +293,8 @@ class Updater extends \Opencart\System\Engine\Controller {
 
 		$this->service()->install();
 		$this->components()->install();
+		$this->activity()->install();
+		$this->registerHeader();
 		$this->load->model('setting/event');
 		$this->model_setting_event->deleteEventByCode(self::MENU);
 		$this->model_setting_event->addEvent([
@@ -247,7 +315,15 @@ class Updater extends \Opencart\System\Engine\Controller {
 		}
 
 		// Keep the recovery records and backups intact across a reinstall.
+		$this->activity()->install();
+		if ($this->activity()->settings()['enabled']) {
+			$this->activity()->schedule(false);
+		}
+		$this->load->model('setting/cron');
+		$this->model_setting_cron->deleteCronByCode(self::CRON);
+		unset($this->session->data['ocn_updater_schedule_notice']);
 		$this->load->model('setting/event');
+		$this->model_setting_event->deleteEventByCode(self::HEADER);
 		$this->model_setting_event->deleteEventByCode(self::MENU);
 		$this->load->model('setting/setting');
 		$this->model_setting_setting->deleteSetting('other_updater');
