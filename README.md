@@ -1,5 +1,13 @@
 # OCN Updater 1.0.0-beta.6
 
+> **Вы используете это ПО на свой страх и риск. Автор не несёт никакой ответственности**
+>
+> Обновление и откат могут заменить файлы, структуру таблиц и данные магазина. Сначала проверьте действие на тестовом магазине. Применяйте изменения в действующем магазине, только если понимаете последствия. Перед опасной операцией сделайте независимую резервную копию файлов и базы данных.
+>
+> **You use this software at your own risk. The author accepts no liability whatsoever.**
+>
+> Updates and rollbacks can replace files, database structures and store data. Test the action on a test store first. Proceed on a live store only if you understand the consequences. Make an independent backup of the files and database before any destructive action.
+
 Автономный патч beta.6 регистрирует события RE2 `re_no_promotion` и `re_no_featured`. Откат восстанавливает прежний обработчик и удаляет добавленные записи. Для отката старого патча используйте соответствующий ему архив центра.
 
 ## Расписание и журналы

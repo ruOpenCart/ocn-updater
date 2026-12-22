@@ -2,7 +2,7 @@
   "name": "OCN: Updater",
   "description": "Центр обновлений Russian Edition. Переход RE1 → RE2, проверка GitHub, обновление и откат пакетов OCN.",
   "code": "ocn_updater",
-  "version": "1.0.0-beta.6",
+  "version": "1.0.0-beta.7",
   "ocn_schema": {"format": 1, "from": [], "tables": []},
   "author": "OCN",
   "link": "https://opencart.name/build/",
@@ -12,5 +12,12 @@
       "4.1.0.4"
     ],
     "php_min": "8.1"
+  },
+  "ocn": {
+    "notice_only": true,
+    "notice": {
+      "ru-ru": "Обновление и откат могут заменить файлы, структуру таблиц и данные магазина.",
+      "en-gb": "Updates and rollbacks can replace files, database structures and store data."
+    }
   }
 }
