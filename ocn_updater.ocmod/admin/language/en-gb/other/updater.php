@@ -1,5 +1,16 @@
 <?php
-$_['text_backup_policy'] = 'OCN Backup will create a full copy of the database and files before each RE or component update. If verification fails, the update will stop. Keep an independent backup.';
+$_['text_backup_policy'] = 'OCN Backup will create a full copy of the database and files before each RE or component update. If verification fails, the update will stop. Keep an independent backup. The first confirmation queues the backup. After verification, confirm the update again.';
+$_['text_point_queued'] = 'Queued. Waiting for cron to run system/update.php worker.';
+$_['text_point_pending'] = 'Preparing';
+$_['button_point_queue'] = 'Queue backup';
+$_['button_point_wait'] = 'Preparing backup…';
+$_['button_point_apply'] = 'Apply update';
+$_['text_point_running'] = 'Copying';
+$_['text_point_verifying'] = 'Verifying integrity';
+$_['text_point_ready'] = 'Backup verified. Review the plan and confirm the update again.';
+$_['text_point_files'] = 'Files';
+$_['text_point_tables'] = 'Tables';
+$_['text_point_retry'] = 'Connection interrupted. Retrying…';
 $_['text_backup_point'] = 'OCN Backup created and verified the recovery point';
 $_['error_point'] = 'Update stopped. OCN Backup could not confirm a recovery point for the current plan. Check permissions, storage and the write guard, then review the plan again.';
 $_['package_error_point'] = $_['error_point'];

@@ -213,12 +213,28 @@ foreach (['ru-ru', 'en-gb'] as $locale) {
 	foreach (['prepare', 'revision', 'check', 'unverified', 'contract'] as $failure) {
 		$db->fail = $failure;
 		$controller->apply();
+		if ($failure !== 'prepare') {
+			checkUI(!$db->calls, 'No change before worker');
+			$request->post['point_confirm'] = $session->data['ocn_updater_pending']['nonce'];
+			$controller->apply();
+		}
 		checkUI(!$db->calls && $session->data['ocn_updater_notice'] === 'error_point', 'Blocked RE update: ' . $failure);
 		$controller->index();
 		checkUI(str_contains($response->output, $language->get('error_point')) && !str_contains($response->output, 'internal detail'), 'Redacted error');
 		$request->post['revision'] = $load->values['revision'];
 	}
+	$db->fail = 'busy';
+	$controller->apply();
+	$controller->apply();
+	$controller->progress();
+	checkUI(!$db->calls && json_decode($response->output, true)['state'] === 'running' && !str_contains($response->output, 'point_confirm'), 'Busy worker, no premature nonce');
 	$db->fail = '';
+	$controller->apply();
+	checkUI(!$db->calls, 'Initial POST replay cannot install');
+	$controller->progress();
+	$request->post['point_confirm'] = json_decode($response->output, true)['point_confirm'];
+	$controller->index();
+	checkUI(str_contains($response->output, 'ocn-backup-progress') && str_contains($response->output, $request->post['point_confirm']), 'Ready progress and new confirmation');
 	$controller->apply();
 	checkUI($response->status === 303 && $db->calls === ['apply'], 'Confirmed apply');
 	$controller->index();
@@ -271,6 +287,8 @@ foreach (['ru-ru', 'en-gb'] as $locale) {
 	$db->backup = true;
 	$db->fail = 'check';
 	$controller->update();
+	$request->post['point_confirm'] = $session->data['ocn_updater_pending']['nonce'];
+	$controller->update();
 	checkUI(!$db->componentCalls && $session->data['ocn_updater_package_notice'] === 'package_error_point', 'Block component update');
 	$db->backup = false;
 	foreach (['network', 'missing', 'rate_limit', 'unverified', 'incompatible', 'conflict', 'busy', 'backup', 'changed', 'failed', 'recovery', 'schema', 'data', 'internal detail'] as $failure) {
@@ -282,6 +300,9 @@ foreach (['ru-ru', 'en-gb'] as $locale) {
 	}
 	$db->fail = '';
 	$db->backup = true;
+	$controller->update();
+	checkUI(!$db->componentCalls, 'Component queued');
+	$request->post['point_confirm'] = $session->data['ocn_updater_pending']['nonce'];
 	$controller->update();
 	$controller->index();
 	checkUI(str_contains($response->output, 'ocn-backup-result'), 'Component update with verified recovery point');

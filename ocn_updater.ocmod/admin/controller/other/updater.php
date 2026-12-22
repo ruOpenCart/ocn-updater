@@ -67,42 +67,82 @@ class Updater extends \Opencart\System\Engine\Controller {
 		return (bool)$this->db->query("SELECT 1 FROM `" . DB_PREFIX . "extension` WHERE `extension` = 'ocn_backup' AND `type` = 'module' AND `code` = 'backup' LIMIT 1")->num_rows;
 	}
 
-	private function protect(string $revision, callable $inspect): void {
+	private function backupService(string $revision): \OcnBackup\UpdatePoint {
+		if (!$this->user->hasPermission('access', 'extension/ocn_backup/module/backup')
+			|| !$this->user->hasPermission('modify', 'extension/ocn_backup/permission/create')) {
+			throw new \RuntimeException('point');
+		}
+
+		require_once DIR_EXTENSION . 'ocn_backup/system/library/runtime.php';
+		require_once DIR_EXTENSION . 'ocn_backup/system/library/update_point.php';
+
+		$context = [
+			'root' => dirname(DIR_APPLICATION), 'admin' => rtrim(DIR_APPLICATION, '/'),
+			'storage' => rtrim(DIR_STORAGE, '/'), 'host' => DB_HOSTNAME, 'port' => DB_PORT,
+			'database' => DB_DATABASE, 'prefix' => DB_PREFIX, 'core' => VERSION
+		];
+		$engine = \OcnBackup\Runtime::open($context['root'], DB_HOSTNAME, (int)DB_PORT, DB_USERNAME, DB_PASSWORD, DB_DATABASE, DB_PREFIX);
+		return new \OcnBackup\UpdatePoint($engine, $revision, $context);
+	}
+
+	private function backupProgress(): array {
+		$pending = $this->session->data['ocn_updater_pending'];
+		try {
+			$progress = $this->backupService($pending['revision'])->progress($pending['ticket']);
+			if ($progress['state'] === 'ready') {
+				$progress['point_confirm'] = $pending['nonce'];
+				$progress['revision'] = $pending['revision'];
+				$progress['target'] = $pending['target'];
+			}
+			return $progress;
+		} catch (\Throwable) {
+			return ['state' => 'failed'];
+		}
+	}
+
+	public function progress(): void {
+		if (!$this->canView() || !$this->canModify() || !$this->backupInstalled() || empty($this->session->data['ocn_updater_pending'])) {
+			$this->response->addHeader('HTTP/1.1 403 Forbidden');
+			return;
+		}
+		$this->response->addHeader('Cache-Control: no-store');
+		$this->response->addHeader('Content-Type: application/json');
+		$this->response->setOutput(json_encode($this->backupProgress()));
+	}
+
+	private function protect(string $revision, callable $inspect, string $target = 're'): bool {
 		unset($this->session->data['ocn_updater_point']);
 		$mask = umask(0077);
 		set_error_handler(static function (): never {
 			throw new \RuntimeException('point');
 		});
 		try {
+			$pending = $this->session->data['ocn_updater_pending'] ?? null;
 			if (!$this->backupInstalled()) {
-				return;
+				if ($pending) throw new \RuntimeException('point');
+				return true;
 			}
-			if (!$this->user->hasPermission('access', 'extension/ocn_backup/module/backup')
-				|| !$this->user->hasPermission('modify', 'extension/ocn_backup/permission/create')) {
-				throw new \RuntimeException('point');
+			$point = $this->backupService($revision);
+			if (!$pending || $pending['revision'] !== $revision || $pending['target'] !== $target) {
+				$ticket = $point->queue();
+				$nonce = bin2hex(random_bytes(32));
+				$this->session->data['ocn_updater_pending'] = compact('revision', 'ticket', 'target', 'nonce');
+				return false;
 			}
-
-			require_once DIR_EXTENSION . 'ocn_backup/system/library/runtime.php';
-			require_once DIR_EXTENSION . 'ocn_backup/system/library/update_point.php';
-
-			$context = [
-				'root' => dirname(DIR_APPLICATION), 'admin' => rtrim(DIR_APPLICATION, '/'),
-				'storage' => rtrim(DIR_STORAGE, '/'), 'host' => DB_HOSTNAME, 'port' => DB_PORT,
-				'database' => DB_DATABASE, 'prefix' => DB_PREFIX, 'core' => VERSION
-			];
-			$engine = \OcnBackup\Runtime::open($context['root'], DB_HOSTNAME, (int)DB_PORT, DB_USERNAME, DB_PASSWORD, DB_DATABASE, DB_PREFIX);
-			$receipt = (new \OcnBackup\UpdatePoint($engine, $revision, $context))->prepare();
-			$current = $inspect();
-			if ($current !== $revision || ($receipt['contract'] ?? null) !== 1 || ($receipt['verified'] ?? null) !== true) {
-				throw new \RuntimeException('point');
-			}
-			$result = (new \OcnBackup\UpdatePoint($engine, $current, $context))->check($receipt);
+			$state = $point->progress($pending['ticket'])['state'];
+			if (in_array($state, ['queued','pending','running','verifying'], true)) return false;
+			if ($state !== 'ready' || $inspect() !== $revision) throw new \RuntimeException('point');
+			if (($this->request->post['point_confirm'] ?? null) !== $pending['nonce']) return false;
+			$result = $point->consume($pending['ticket']);
 			if (($result['contract'] ?? null) !== 1 || ($result['verified'] ?? null) !== true
-				|| $result['revision'] !== $revision || $result['id'] !== $receipt['id'] || !preg_match('/^[a-f0-9]{32}$/D', $result['id'])) {
+				|| $result['revision'] !== $revision || !preg_match('/^[a-f0-9]{32}$/D', $result['id'])) {
 				throw new \RuntimeException('point');
 			}
 			$this->session->data['ocn_updater_point'] = $result['id'];
+			unset($this->session->data['ocn_updater_pending']);
+			return true;
 		} catch (\Throwable) {
+			unset($this->session->data['ocn_updater_pending']);
 			throw new \RuntimeException('point');
 		} finally {
 			restore_error_handler();
@@ -129,6 +169,11 @@ class Updater extends \Opencart\System\Engine\Controller {
 		$data['package_notice'] = $this->session->data['ocn_updater_package_notice'] ?? '';
 		unset($this->session->data['ocn_updater_package_notice']);
 		$data['backup_installed'] = $this->backupInstalled();
+		if ($data['backup_installed'] && $data['modify'] && !empty($this->session->data['ocn_updater_pending'])) {
+			$data['backup_progress'] = $this->backupProgress();
+			$data['backup_poll'] = $this->url->link(self::ROUTE . '.progress', $query);
+			$data['backup_target'] = $this->session->data['ocn_updater_pending']['target'];
+		}
 		$data['backup_point'] = $this->session->data['ocn_updater_point'] ?? '';
 		unset($this->session->data['ocn_updater_point']);
 
@@ -253,11 +298,11 @@ class Updater extends \Opencart\System\Engine\Controller {
 				$report = $service->inspect();
 				$notice = 'error_changed';
 				if ($report['can_' . $action] && $this->revision($report) === ($this->request->post['revision'] ?? null)) {
-					if ($action === 'apply') {
-						$this->protect($this->revision($report), fn() => $this->revision($service->inspect()));
+					$notice = '';
+					if ($action !== 'apply' || $this->protect($this->revision($report), fn() => $this->revision($service->inspect()))) {
+						$service->{$action}();
+						$notice = 'success_' . $action;
 					}
-					$service->{$action}();
-					$notice = 'success_' . $action;
 				}
 			} catch (\Throwable $e) {
 				$notice = $e->getMessage() === 'point' ? 'error_point' : 'error_' . $action;
@@ -313,14 +358,18 @@ class Updater extends \Opencart\System\Engine\Controller {
 				$row = $rows[$code];
 				if (!in_array($code, ['re', 'ocn_updater'], true) && !empty($row['can_' . $action])
 					&& $row['revision'] !== '' && $row['revision'] === ($this->request->post['revision'] ?? null)) {
+					$notice = '';
+					$approved = true;
 					if ($action === 'update') {
-						$this->protect($row['revision'], static function () use ($service, $code): string {
+						$approved = $this->protect($row['revision'], static function () use ($service, $code): string {
 							$current = array_column($service->listing(), null, 'code')[$code] ?? [];
 							return !empty($current['can_update']) ? $current['revision'] : '';
-						});
+						}, $code);
 					}
-					$service->{$action}($code, $row['revision']);
-					$notice = 'success_' . $action;
+					if ($approved) {
+						$service->{$action}($code, $row['revision']);
+						$notice = 'success_' . $action;
+					}
 				}
 			}
 		} catch (\Throwable $e) {
@@ -338,7 +387,7 @@ class Updater extends \Opencart\System\Engine\Controller {
 		}
 
 		$this->session->data['ocn_updater_package_notice'] = $notice;
-		$this->response->redirect($this->url->link(self::ROUTE, 'user_token=' . $this->session->data['user_token']) . '#ocn-components', 303);
+		$this->response->redirect($this->url->link(self::ROUTE, 'user_token=' . $this->session->data['user_token']) . (!empty($this->session->data['ocn_updater_pending']) ? '#ocn-backup-progress' : '#ocn-components'), 303);
 	}
 
 	private function lifecycle(string $operation): bool {

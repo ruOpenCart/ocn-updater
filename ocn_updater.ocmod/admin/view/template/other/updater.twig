@@ -17,6 +17,21 @@
     {% if backup_installed %}
       <div id="ocn-backup-policy" class="alert alert-info">{{ text_backup_policy }}</div>
     {% endif %}
+    {% if backup_progress %}
+      <section id="ocn-backup-progress" class="alert alert-info" role="status" aria-live="polite"
+        data-url="{{ backup_poll }}" data-state="{{ backup_progress.state|escape }}"
+        data-target="{{ backup_target|escape }}" data-wait="{{ button_point_wait|escape }}" data-apply="{{ button_point_apply|escape }}"
+        {% for state in ['queued','pending','running','verifying','ready','retry'] %}
+          data-{{ state }}="{{ _context['text_point_' ~ state]|escape }}"
+        {% endfor %}
+        data-failed="{{ error_point|escape }}">
+        <strong>OCN Backup · {{ backup_target|escape }}</strong>
+        <div data-message>{{ backup_progress.state == 'failed' ? error_point : _context['text_point_' ~ backup_progress.state] }}</div>
+        <div>{{ text_point_files }} <span data-files>{{ backup_progress.files }}</span>/<span data-files-total>{{ backup_progress.files_total }}</span> · {{ text_point_tables }} <span data-tables>{{ backup_progress.processed }}/{{ backup_progress.total }}</span></div>
+        <progress class="w-100" aria-label="OCN Backup"></progress>
+      </section>
+      <script src="../extension/ocn_updater/admin/view/javascript/point.js" defer></script>
+    {% endif %}
     {% if backup_point %}
       <div id="ocn-backup-result" class="alert alert-success" role="status">{{ text_backup_point }} <code>{{ backup_point|escape }}</code></div>
     {% endif %}
@@ -83,11 +98,14 @@
               {% for action, url in actions %}
                 <form method="post" action="{{ url }}" class="border-top pt-3 mt-3">
                   <input type="hidden" name="revision" value="{{ revision }}"/>
+                  {% if action == 'apply' %}
+                    <input type="hidden" name="point_confirm" data-target="re" value="{{ backup_progress.target == 're' and backup_progress.revision == revision ? backup_progress.point_confirm|escape : '' }}"/>
+                  {% endif %}
                   <div class="form-check mb-3">
                     <input type="checkbox" class="form-check-input" id="confirm-{{ action }}" name="confirm" value="1" required/>
                     <label class="form-check-label" for="confirm-{{ action }}">{{ _context['confirm_' ~ action] }}</label>
                   </div>
-                  <button class="btn {{ action == 'apply' ? 'btn-primary' : 'btn-outline-danger' }} w-100 text-wrap" type="submit">{{ _context['button_' ~ action] }}</button>
+                  <button class="btn {{ action == 'apply' ? 'btn-primary' : 'btn-outline-danger' }} w-100 text-wrap" type="submit">{{ action == 'apply' and backup_installed ? (backup_progress.target == 're' and backup_progress.revision == revision ? button_point_apply : button_point_queue) : _context['button_' ~ action] }}</button>
                 </form>
               {% endfor %}
             </div>
@@ -250,13 +268,16 @@
                           <form method="post" action="{{ component_actions[key] }}" data-action="{{ key }}" class="mt-2">
                             <input type="hidden" name="code" value="{{ row.code|escape }}"/>
                             <input type="hidden" name="revision" value="{{ row.revision|escape }}"/>
+                            {% if key == 'update' %}
+                              <input type="hidden" name="point_confirm" data-target="{{ row.code|escape }}" value="{{ backup_progress.target == row.code and backup_progress.revision == row.revision ? backup_progress.point_confirm|escape : '' }}"/>
+                            {% endif %}
                             <p class="fw-semibold text-break">{{ row.name|escape }} · {{ row.current|escape }} → {{ key == 'update' ? row.latest|escape : row.previous|escape }}</p>
                             {% if key == 'restore' %}<p class="small text-body-secondary">{{ text_restore_data }}</p>{% endif %}
                             <div class="form-check mb-2">
                               <input class="form-check-input" type="checkbox" required id="confirm-{{ key }}-{{ row.code|escape }}" name="confirm" value="1"/>
                               <label class="form-check-label" for="confirm-{{ key }}-{{ row.code|escape }}">{{ _context['confirm_' ~ key] }}</label>
                             </div>
-                            <button class="btn btn-sm text-wrap {{ key == 'update' ? 'btn-primary' : 'btn-danger' }}" type="submit">{{ _context['submit_' ~ key] }}</button>
+                            <button class="btn btn-sm text-wrap {{ key == 'update' ? 'btn-primary' : 'btn-danger' }}" type="submit">{{ key == 'update' and backup_installed ? (backup_progress.target == row.code and backup_progress.revision == row.revision ? button_point_apply : button_point_queue) : _context['submit_' ~ key] }}</button>
                           </form>
                         </details>
                       {% endif %}
