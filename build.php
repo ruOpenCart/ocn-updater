@@ -18,6 +18,7 @@ if (!$target || !str_contains(file_get_contents($target.'/system/startup.php'), 
 $paths = [
     'admin/controller/ocn/fixes.php', 'image/catalog/ocn-re.png', 'cron.php',
     'system/library/retention_history.php',
+    'system/library/retention_comparison.php',
     'admin/controller/ocn/retention.php',
     'admin/language/en-gb/ocn/retention.php',
     'admin/language/ru-ru/ocn/retention.php',
