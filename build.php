@@ -19,16 +19,54 @@ $paths = [
     'admin/controller/ocn/fixes.php', 'image/catalog/ocn-re.png', 'cron.php',
     'extension/ocn_admin/admin/controller/event/sidebar.php',
     'extension/ocn_admin/admin/controller/other/admin.php',
+    'extension/ocn_admin/admin/language/en-gb/kit/risk.php',
+    'extension/ocn_admin/admin/language/en-gb/kit/settings_history.php',
+    'extension/ocn_admin/admin/language/en-gb/kit/version.php',
     'extension/ocn_admin/admin/language/en-gb/other/admin.php',
+    'extension/ocn_admin/admin/language/en-gb/other/filemanager.php',
+    'extension/ocn_admin/admin/language/ru-ru/kit/risk.php',
+    'extension/ocn_admin/admin/language/ru-ru/kit/settings_history.php',
+    'extension/ocn_admin/admin/language/ru-ru/kit/version.php',
     'extension/ocn_admin/admin/language/ru-ru/other/admin.php',
+    'extension/ocn_admin/admin/language/ru-ru/other/filemanager.php',
+    'extension/ocn_admin/admin/model/kit/settings_history.php',
+    'extension/ocn_admin/admin/model/kit/version.php',
     'extension/ocn_admin/admin/view/javascript/admin.js',
+    'extension/ocn_admin/admin/view/javascript/filemanager.js',
+    'extension/ocn_admin/admin/view/javascript/kit/notice.js',
+    'extension/ocn_admin/admin/view/javascript/kit/settings-history.js',
+    'extension/ocn_admin/admin/view/javascript/kit/version.js',
+    'extension/ocn_admin/admin/view/template/kit/version.twig',
     'extension/ocn_admin/admin/view/template/other/admin.twig',
+    'extension/ocn_admin/admin/view/template/other/filemanager.twig',
     'extension/ocn_admin/install.json',
+    'extension/ocn_admin/system/library/kit/kit.json',
+    'extension/ocn_admin/system/library/kit/notice.php',
+    'extension/ocn_admin/system/library/kit/risk.php',
     'system/storage/marketplace/ocn_admin.ocmod.zip',
     'system/startup.php'
 ];
+// Keep the patch allowlist explicit. Reject unreviewed package changes or a stale marketplace copy.
+$admin = new PharData($target . '/system/storage/marketplace/ocn_admin.ocmod.zip');
+if ((json_decode($admin['system/library/kit/kit.json']->getContent(), true)['version'] ?? '') !== '0.2.0') {
+    throw new RuntimeException('Expected OCN Admin with Kit 0.2.0');
+}
+$items = new RecursiveIteratorIterator($admin);
+foreach ($items as $file) {
+    $name = 'extension/ocn_admin/' . str_replace('\\', '/', $items->getSubPathName());
+    $key = 'upload/' . $name;
+    $new = $file->getContent();
+    if (!isset($a[$key]) || $a[$key]->getContent() !== $new) {
+        if (!in_array($name, $paths, true) || file_get_contents($target . '/' . $name) !== $new) {
+            throw new RuntimeException('Unreviewed Admin change: ' . $name);
+        }
+    }
+}
 $patch = [];
 foreach ($paths as $name) {
+    if (str_starts_with($name, 'extension/ocn_admin/') && !isset($admin[substr($name, strlen('extension/ocn_admin/'))])) {
+        throw new RuntimeException('Missing Admin file: ' . $name);
+    }
     $key = 'upload/'.$name;
     $old = isset($a[$key]) ? $a[$key]->getContent() : null;
     $new = file_get_contents($target.'/'.$name);
@@ -47,7 +85,7 @@ foreach (['admin/controller/other/updater.php','system/library/updater.php','ins
 foreach (new RecursiveIteratorIterator(new RecursiveDirectoryIterator($src, FilesystemIterator::SKIP_DOTS)) as $f) {
     $file = str_replace('\\','/', $f->getPathname());
     $name = substr($file,strlen($src));
-    if ($f->isLink() || !preg_match('~^(?:install\.json|catalog/controller/cron/updater\.php|(?:admin|system)/[a-z0-9_/-]+\.(?:php|twig|css|js))$~D',$name)) throw new RuntimeException($name);
+    if ($f->isLink() || !preg_match('~^(?:install\.json|system/library/kit/kit\.json|catalog/controller/cron/updater\.php|(?:admin|system)/[a-z0-9_/-]+\.(?:php|twig|css|js))$~D',$name)) throw new RuntimeException($name);
     $bytes = str_replace("\r\n","\n",file_get_contents($file));
     if (str_ends_with($name,'.php')) PhpToken::tokenize($bytes,TOKEN_PARSE);
     $zip[$name] = $bytes;

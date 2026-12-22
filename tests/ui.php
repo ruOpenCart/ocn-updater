@@ -149,6 +149,8 @@ foreach (['ru-ru', 'en-gb'] as $locale) {
 	checkUI($data['menus'][1]['children'][0]['href'] === $data['menus'][0]['children'][0]['href'] . '#ocn', 'Same route, independent menu branches');
 	$controller->index();
 	checkUI($db->ru === ($locale === 'ru-ru') && $db->componentRu === $db->ru, 'Service language');
+	checkUI(str_contains($response->output, 'data-ocn-notice') && str_contains($response->output,
+		$locale === 'ru-ru' ? 'Вы используете это ПО на свой страх и риск.' : 'You use this software at your own risk.'), 'Localized Kit notice');
 	checkUI(str_contains($response->output, 'updater.schedule') && str_contains($response->output, $language->get('package_error_interrupted')), 'Schedule and error log');
 	checkUI(!$db->componentCalls && str_contains($response->output, 'OpenCart 4.1.0.4') && str_contains($response->output, 'id="ocn-component-refresh"'), 'Network checks are opt-in');
 	checkUI(substr_count($response->output, 'data-action="preview"') === 2 && !str_contains($response->output, 'data-action="update"'), 'Preview first, no automatic RE or self update');

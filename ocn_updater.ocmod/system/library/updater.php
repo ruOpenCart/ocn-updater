@@ -7,8 +7,7 @@ namespace OcnUpdater;
 final class Updater {
     private const FROM = '4.1.0.4.RE1';
     private const TO = '4.1.0.4.RE2';
-    public const ADMIN_TARGET = '1.1.0-beta.3';
-    private const PATH = 'ocn_admin/admin/controller/event/sidebar.php';
+    public const ADMIN_TARGET = '1.1.0-beta.4';
     private const ARCHIVE = 'system/storage/marketplace/ocn_admin.ocmod.zip';
     private const ICON = 'catalog/ocn-re.png';
     private array $patch;
@@ -87,6 +86,17 @@ final class Updater {
         return $hash;
     }
 
+    // Only newly introduced Admin files need registration. Keep existing ownership intact.
+    private function newAdminPaths(): array {
+        $paths = [];
+        foreach ($this->patch as $name => $item) {
+            if ($item['from'] === null && str_starts_with($name, 'extension/ocn_admin/')) {
+                $paths[] = $this->quote(substr($name, strlen('extension/')));
+            }
+        }
+        return $paths;
+    }
+
     // Only these records belong to the migration. Orders, unrelated settings and permissions are never restored.
     private function records(bool $lock = false): array {
         $p = DB_PREFIX;
@@ -95,7 +105,7 @@ final class Updater {
         foreach ([
             'admin' => "SELECT extension_install_id,version,status FROM {$p}extension_install WHERE code='ocn_admin'",
             'active' => "SELECT extension_id FROM {$p}extension WHERE extension='ocn_admin' AND type='other' AND code='admin'",
-            'paths' => "SELECT extension_path_id,extension_install_id FROM {$p}extension_path WHERE path='" . self::PATH . "'",
+            'paths' => "SELECT extension_path_id,extension_install_id,path FROM {$p}extension_path WHERE path IN (" . implode(',', $this->newAdminPaths()) . ") ORDER BY extension_path_id",
             'events' => "SELECT event_id,code,`trigger`,action,status,sort_order FROM {$p}event
                 WHERE code IN ('re_footer_version','ocn_admin_sidebar','re_no_promotion','re_no_featured')
                 OR action IN ('ocn/fixes.footer','extension/ocn_admin/event/sidebar','ocn/fixes.promotion','ocn/fixes.featured') ORDER BY event_id",
@@ -257,7 +267,9 @@ final class Updater {
         $id = (int)$admin['extension_install_id'];
         $this->sql("UPDATE {$p}extension_install SET version='" . self::ADMIN_TARGET . "' WHERE extension_install_id=$id");
         if ($admin['status']) {
-            $this->sql("INSERT INTO {$p}extension_path SET extension_install_id=$id,path='" . self::PATH . "'");
+            foreach ($this->newAdminPaths() as $path) {
+                $this->sql("INSERT INTO {$p}extension_path SET extension_install_id=$id,path=$path");
+            }
         }
         $this->sql("INSERT INTO {$p}event SET code='re_no_promotion',description='Skip OpenCart recommendations in extension lists',`trigger`='admin/controller/marketplace/promotion/before',action='ocn/fixes.promotion',status=1,sort_order=100");
         $this->sql("INSERT INTO {$p}event SET code='re_no_featured',description='Hide featured placements in the OpenCart marketplace',`trigger`='admin/view/marketplace/marketplace_list/before',action='ocn/fixes.featured',status=1,sort_order=100");
