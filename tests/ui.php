@@ -10,6 +10,9 @@ use Opencart\System\Library\Language;
 if (PHP_SAPI !== 'cli') exit;
 define('VERSION', '4.1.0.4');
 define('DIR_EXTENSION', __DIR__ . '/ui/');
+define('DIR_APPLICATION', __DIR__ . '/ui/admin/');
+define('DIR_STORAGE', __DIR__ . '/ui/storage/');
+const DB_PREFIX = 'qa_', DB_USERNAME = '', DB_PASSWORD = '', DB_DATABASE = 'qa', DB_PORT = 3306, DB_HOSTNAME = 'localhost';
 $root = rtrim($argv[1] ?? dirname(__DIR__, 3) . '/upload', '/\\') . '/';
 $admin = dirname(__DIR__) . '/ocn_updater.ocmod/admin/';
 require $root . 'system/storage/vendor/autoload.php';
@@ -34,12 +37,21 @@ foreach (['ru-ru', 'en-gb'] as $locale) {
 	$language->addPath($admin . 'language/');
 	$language->addPath('extension/ocn_updater', $admin . 'language/');
 	$language->set('text_system', 'System');
-	$r->set('db', $db = (object)['calls' => [], 'fail' => '', 'report' => [
+	$r->set('db', $db = new class extends stdClass {
+		public bool $backup = false;
+		public function query(string $sql): object {
+			checkUI(str_contains($sql, 'qa_extension') && str_contains($sql, 'ocn_backup'), 'Backup registration');
+			return (object)['num_rows' => (int)$this->backup];
+		}
+	});
+	$db->calls = [];
+	$db->fail = '';
+	$db->report = [
 		'current' => '4.1.0.4.RE1', 'target' => '4.1.0.4.RE2', 'state' => 'ready',
 		'checks' => [['label' => 'PHP', 'ok' => true, 'detail' => '<script>']],
 		'files' => ['<script>'], 'components' => [['code' => '<script>', 'version' => '1.0.0']],
 		'can_apply' => true, 'can_rollback' => false, 'backup' => ''
-	]]);
+	];
 	$token = bin2hex(random_bytes(16));
 	$r->set('session', $session = (object)['data' => ['user_token' => $token]]);
 	$r->set('request', $request = (object)['get' => ['user_token' => $token], 'post' => [], 'server' => ['REQUEST_METHOD' => 'POST']]);
@@ -190,8 +202,28 @@ foreach (['ru-ru', 'en-gb'] as $locale) {
 	$controller->apply();
 	checkUI($session->data['ocn_updater_notice'] === 'error_apply', 'No false success');
 	$db->fail = '';
+	checkUI(!str_contains($response->output, 'ocn-backup-policy'), 'No backup dependency');
+	$db->backup = true;
+	$controller->index();
+	checkUI(str_contains($response->output, 'ocn-backup-policy') && str_contains($response->output, $language->get('text_backup_policy')), 'Localized policy');
+	$user->denied = 'extension/ocn_backup/permission/create';
+	$controller->apply();
+	checkUI(!$db->calls && $session->data['ocn_updater_notice'] === 'error_point', 'No backup permission');
+	$user->denied = '';
+	foreach (['prepare', 'revision', 'check', 'unverified', 'contract'] as $failure) {
+		$db->fail = $failure;
+		$controller->apply();
+		checkUI(!$db->calls && $session->data['ocn_updater_notice'] === 'error_point', 'Blocked RE update: ' . $failure);
+		$controller->index();
+		checkUI(str_contains($response->output, $language->get('error_point')) && !str_contains($response->output, 'internal detail'), 'Redacted error');
+		$request->post['revision'] = $load->values['revision'];
+	}
+	$db->fail = '';
 	$controller->apply();
 	checkUI($response->status === 303 && $db->calls === ['apply'], 'Confirmed apply');
+	$controller->index();
+	checkUI(str_contains($response->output, 'ocn-backup-result') && str_contains($response->output, str_repeat('a', 32)), 'Verified recovery point');
+	$db->backup = false;
 	$db->report['can_apply'] = false;
 	$db->report['can_rollback'] = true;
 	$db->report['backup'] = '2026-12-20 12:34';
@@ -236,6 +268,11 @@ foreach (['ru-ru', 'en-gb'] as $locale) {
 	$controller->update();
 	checkUI(!$db->componentCalls, 'Reject forged codes and stale revision');
 	$request->post['revision'] = 'first';
+	$db->backup = true;
+	$db->fail = 'check';
+	$controller->update();
+	checkUI(!$db->componentCalls && $session->data['ocn_updater_package_notice'] === 'package_error_point', 'Block component update');
+	$db->backup = false;
 	foreach (['network', 'missing', 'rate_limit', 'unverified', 'incompatible', 'conflict', 'busy', 'backup', 'changed', 'failed', 'recovery', 'schema', 'data', 'internal detail'] as $failure) {
 		$db->fail = $failure;
 		$controller->update();
@@ -244,14 +281,17 @@ foreach (['ru-ru', 'en-gb'] as $locale) {
 		checkUI($language->get($key) !== $key && str_contains($response->output, $language->get($key)), 'Safe localized warning: ' . $failure);
 	}
 	$db->fail = '';
+	$db->backup = true;
 	$controller->update();
 	$controller->index();
+	checkUI(str_contains($response->output, 'ocn-backup-result'), 'Component update with verified recovery point');
 	checkUI(str_contains($response->output, 'data-action="restore"') && str_contains($response->output, '13:00 UTC'), 'Backup restore offered');
 	$controller->restore();
 	checkUI(count($db->componentCalls) === 1, 'No stale restore');
 	$request->post['revision'] = 'second';
 	$controller->restore();
 	checkUI($db->componentCalls === [['update', 'ocn_slider', 'first'], ['restore', 'ocn_slider', 'second']], 'Only confirmed update and restore');
+	checkUI(!isset($session->data['ocn_updater_point']), 'No new point during restore');
 	$db->fail = 'listing';
 	$controller->index();
 	checkUI(!str_contains($response->output, 'ocn-component-refresh') && str_contains($response->output, 'updater.rollback'), 'Offline action independent of listing');

@@ -63,6 +63,53 @@ class Updater extends \Opencart\System\Engine\Controller {
 		]));
 	}
 
+	private function backupInstalled(): bool {
+		return (bool)$this->db->query("SELECT 1 FROM `" . DB_PREFIX . "extension` WHERE `extension` = 'ocn_backup' AND `type` = 'module' AND `code` = 'backup' LIMIT 1")->num_rows;
+	}
+
+	private function protect(string $revision, callable $inspect): void {
+		unset($this->session->data['ocn_updater_point']);
+		$mask = umask(0077);
+		set_error_handler(static function (): never {
+			throw new \RuntimeException('point');
+		});
+		try {
+			if (!$this->backupInstalled()) {
+				return;
+			}
+			if (!$this->user->hasPermission('access', 'extension/ocn_backup/module/backup')
+				|| !$this->user->hasPermission('modify', 'extension/ocn_backup/permission/create')) {
+				throw new \RuntimeException('point');
+			}
+
+			require_once DIR_EXTENSION . 'ocn_backup/system/library/runtime.php';
+			require_once DIR_EXTENSION . 'ocn_backup/system/library/update_point.php';
+
+			$context = [
+				'root' => dirname(DIR_APPLICATION), 'admin' => rtrim(DIR_APPLICATION, '/'),
+				'storage' => rtrim(DIR_STORAGE, '/'), 'host' => DB_HOSTNAME, 'port' => DB_PORT,
+				'database' => DB_DATABASE, 'prefix' => DB_PREFIX, 'core' => VERSION
+			];
+			$engine = \OcnBackup\Runtime::open($context['root'], DB_HOSTNAME, (int)DB_PORT, DB_USERNAME, DB_PASSWORD, DB_DATABASE, DB_PREFIX);
+			$receipt = (new \OcnBackup\UpdatePoint($engine, $revision, $context))->prepare();
+			$current = $inspect();
+			if ($current !== $revision || ($receipt['contract'] ?? null) !== 1 || ($receipt['verified'] ?? null) !== true) {
+				throw new \RuntimeException('point');
+			}
+			$result = (new \OcnBackup\UpdatePoint($engine, $current, $context))->check($receipt);
+			if (($result['contract'] ?? null) !== 1 || ($result['verified'] ?? null) !== true
+				|| $result['revision'] !== $revision || $result['id'] !== $receipt['id'] || !preg_match('/^[a-f0-9]{32}$/D', $result['id'])) {
+				throw new \RuntimeException('point');
+			}
+			$this->session->data['ocn_updater_point'] = $result['id'];
+		} catch (\Throwable) {
+			throw new \RuntimeException('point');
+		} finally {
+			restore_error_handler();
+			umask($mask);
+		}
+	}
+
 	public function index(): void {
 		if (!$this->canView()) {
 			$this->response->addHeader('HTTP/1.1 403 Forbidden');
@@ -81,6 +128,9 @@ class Updater extends \Opencart\System\Engine\Controller {
 		unset($this->session->data['ocn_updater_notice']);
 		$data['package_notice'] = $this->session->data['ocn_updater_package_notice'] ?? '';
 		unset($this->session->data['ocn_updater_package_notice']);
+		$data['backup_installed'] = $this->backupInstalled();
+		$data['backup_point'] = $this->session->data['ocn_updater_point'] ?? '';
+		unset($this->session->data['ocn_updater_point']);
 
 		try {
 			$report = $this->service()->inspect();
@@ -203,11 +253,14 @@ class Updater extends \Opencart\System\Engine\Controller {
 				$report = $service->inspect();
 				$notice = 'error_changed';
 				if ($report['can_' . $action] && $this->revision($report) === ($this->request->post['revision'] ?? null)) {
+					if ($action === 'apply') {
+						$this->protect($this->revision($report), fn() => $this->revision($service->inspect()));
+					}
 					$service->{$action}();
 					$notice = 'success_' . $action;
 				}
 			} catch (\Throwable $e) {
-				$notice = 'error_' . $action;
+				$notice = $e->getMessage() === 'point' ? 'error_point' : 'error_' . $action;
 			}
 		}
 
@@ -260,13 +313,19 @@ class Updater extends \Opencart\System\Engine\Controller {
 				$row = $rows[$code];
 				if (!in_array($code, ['re', 'ocn_updater'], true) && !empty($row['can_' . $action])
 					&& $row['revision'] !== '' && $row['revision'] === ($this->request->post['revision'] ?? null)) {
+					if ($action === 'update') {
+						$this->protect($row['revision'], static function () use ($service, $code): string {
+							$current = array_column($service->listing(), null, 'code')[$code] ?? [];
+							return !empty($current['can_update']) ? $current['revision'] : '';
+						});
+					}
 					$service->{$action}($code, $row['revision']);
 					$notice = 'success_' . $action;
 				}
 			}
 		} catch (\Throwable $e) {
 			$error = $e instanceof \RuntimeException ? $e->getMessage() : '';
-			$allowed = ['network', 'missing', 'rate_limit', 'unverified', 'incompatible', 'conflict', 'busy', 'backup', 'changed', 'failed', 'recovery', 'schema', 'data'];
+			$allowed = ['network', 'missing', 'rate_limit', 'unverified', 'incompatible', 'conflict', 'busy', 'backup', 'point', 'changed', 'failed', 'recovery', 'schema', 'data'];
 			$notice = 'package_error_' . (in_array($error, $allowed, true) ? $error : 'failed');
 		}
 

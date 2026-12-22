@@ -1,4 +1,8 @@
 <?php
+$_['text_backup_policy'] = 'OCN Backup will create a full copy of the database and files before each RE or component update. If verification fails, the update will stop. Keep an independent backup.';
+$_['text_backup_point'] = 'OCN Backup created and verified the recovery point';
+$_['error_point'] = 'Update stopped. OCN Backup could not confirm a recovery point for the current plan. Check permissions, storage and the write guard, then review the plan again.';
+$_['package_error_point'] = $_['error_point'];
 $_['text_available_count'] = 'OCN updates available — %d';
 $_['text_monitoring'] = 'Scheduled checks and logs';
 $_['text_daily'] = 'GitHub check';

@@ -14,6 +14,12 @@
     </div>
   </div>
   <div class="container-fluid pb-4">
+    {% if backup_installed %}
+      <div id="ocn-backup-policy" class="alert alert-info">{{ text_backup_policy }}</div>
+    {% endif %}
+    {% if backup_point %}
+      <div id="ocn-backup-result" class="alert alert-success" role="status">{{ text_backup_point }} <code>{{ backup_point|escape }}</code></div>
+    {% endif %}
     {% if notice %}
       <div class="alert {{ notice starts with 'success_' ? 'alert-success' : 'alert-danger' }}" role="alert">{{ _context[notice] }}</div>
     {% endif %}
