@@ -74,6 +74,7 @@ try {
     $call('write', $copy, false);
     verified(is_file(DIR_SYSTEM . 'library/retention_history.php'), 'Retention cleanup library');
     verified(is_file(DIR_SYSTEM . 'library/retention_comparison.php'), 'Retention comparison library');
+    verified(is_file(DIR_SYSTEM . 'library/re_scheduler.php'), 'RE scheduler');
     $jsDir = DIR_APPLICATION . 'view/javascript/ocn';
     verified($copy['create_js_dir'] && is_file($jsDir . '/retention.js'), 'RE1 missing JS directory');
     foreach (['controller/ocn/retention.php', 'language/en-gb/ocn/retention.php', 'language/ru-ru/ocn/retention.php'] as $name) {

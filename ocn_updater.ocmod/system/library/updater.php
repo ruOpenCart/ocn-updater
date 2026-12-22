@@ -7,7 +7,7 @@ namespace OcnUpdater;
 final class Updater {
     private const FROM = '4.1.0.4.RE1';
     private const TO = '4.1.0.4.RE2';
-    public const ADMIN_TARGET = '1.1.0-beta.4';
+    public const ADMIN_TARGET = '1.1.0-beta.5';
     private const ARCHIVE = 'system/storage/marketplace/ocn_admin.ocmod.zip';
     private const RETENTION_JS = 'admin/view/javascript/ocn/retention.js';
     private const RETENTION_EVENTS = [
@@ -70,6 +70,7 @@ final class Updater {
             $name === self::ARCHIVE => [DIR_STORAGE, 'marketplace/ocn_admin.ocmod.zip'],
             $name === 'system/library/retention_history.php' => [DIR_SYSTEM, 'library/retention_history.php'],
             $name === 'system/library/retention_comparison.php' => [DIR_SYSTEM, 'library/retention_comparison.php'],
+            $name === 'system/library/re_scheduler.php' => [DIR_SYSTEM, 'library/re_scheduler.php'],
             $name === 'cron.php' => [DIR_OPENCART, 'cron.php'],
             default => [DIR_SYSTEM, 'startup.php']
         };
