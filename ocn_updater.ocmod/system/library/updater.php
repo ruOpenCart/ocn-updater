@@ -9,6 +9,12 @@ final class Updater {
     private const TO = '4.1.0.4.RE2';
     public const ADMIN_TARGET = '1.1.0-beta.4';
     private const ARCHIVE = 'system/storage/marketplace/ocn_admin.ocmod.zip';
+    private const RETENTION_JS = 'admin/view/javascript/ocn/retention.js';
+    private const RETENTION_EVENTS = [
+        ['re_retention_ui', 'Show OCN data retention options', 'admin/view/marketplace/extension/after', 'ocn/retention.ui', 100],
+        ['re_retention_before', 'Check OCN data retention before uninstall', 'admin/controller/extension/*/before', 'ocn/retention.before', 1],
+        ['re_retention_after', 'Finish OCN data retention after uninstall', 'admin/controller/extension/*/after', 'ocn/retention.after', 100],
+    ];
     private const ICON = 'catalog/ocn-re.png';
     private array $patch;
     private string $table;
@@ -72,7 +78,10 @@ final class Updater {
             $path .= DIRECTORY_SEPARATOR . $part;
             if ($part === '..' || $part === '' || is_link($path)) throw new \RuntimeException('Unsafe destination');
         }
-        if (!is_dir(dirname($path)) || !is_writable(dirname($path)) || (file_exists($path) && (!is_file($path) || !is_readable($path)))) {
+        $parent = dirname($path);
+        // RE1 does not ship this subdirectory. Preflight must not create it.
+        if ($name === self::RETENTION_JS && !file_exists($parent)) $parent = dirname($parent);
+        if (!is_dir($parent) || !is_writable($parent) || (file_exists($path) && (!is_file($path) || !is_readable($path)))) {
             throw new \RuntimeException('Cannot replace file');
         }
         return $path;
@@ -101,14 +110,16 @@ final class Updater {
     private function records(bool $lock = false): array {
         $p = DB_PREFIX;
         $suffix = $lock ? ' FOR UPDATE' : '';
+        $codes = implode(',', array_map([$this, 'quote'], array_column(self::RETENTION_EVENTS, 0)));
+        $actions = implode(',', array_map([$this, 'quote'], array_column(self::RETENTION_EVENTS, 3)));
         $out = [];
         foreach ([
             'admin' => "SELECT extension_install_id,version,status FROM {$p}extension_install WHERE code='ocn_admin'",
             'active' => "SELECT extension_id FROM {$p}extension WHERE extension='ocn_admin' AND type='other' AND code='admin'",
             'paths' => "SELECT extension_path_id,extension_install_id,path FROM {$p}extension_path WHERE path IN (" . implode(',', $this->newAdminPaths()) . ") ORDER BY extension_path_id",
-            'events' => "SELECT event_id,code,`trigger`,action,status,sort_order FROM {$p}event
-                WHERE code IN ('re_footer_version','ocn_admin_sidebar','re_no_promotion','re_no_featured')
-                OR action IN ('ocn/fixes.footer','extension/ocn_admin/event/sidebar','ocn/fixes.promotion','ocn/fixes.featured') ORDER BY event_id",
+            'events' => "SELECT event_id,code,description,`trigger`,action,status,sort_order FROM {$p}event
+                WHERE code IN ('re_footer_version','ocn_admin_sidebar','re_no_promotion','re_no_featured',$codes)
+                OR action IN ('ocn/fixes.footer','extension/ocn_admin/event/sidebar','ocn/fixes.promotion','ocn/fixes.featured',$actions) ORDER BY event_id",
             'icon' => "SELECT setting_id,value FROM {$p}setting WHERE store_id=0 AND `key`='config_icon'",
         ] as $key => $query) {
             $out[$key] = $this->sql($query . $suffix)->rows;
@@ -170,7 +181,7 @@ final class Updater {
             try {
                 $path = $this->destination($name);
                 $hash = $this->digest($path);
-                $needed[dirname($path)] = true;
+                $needed[is_dir(dirname($path)) ? dirname($path) : dirname($path, 2)] = true;
                 $valid = $recovery ? in_array($hash, [$item['from'],$item['to']], true) : $hash === $item[$undo || $atTarget ? 'to' : 'from'];
                 if (!$valid || hash('sha256', base64_decode($item['data'], true)) !== $item['to']
                     || is_file(DIR_STORAGE . 'modification/' . $name)) $bad[] = $name;
@@ -222,7 +233,8 @@ final class Updater {
             }
             $copy[$name] = $bytes === null ? null : base64_encode($bytes);
         }
-        return ['patch'=>$this->patchId(),'before'=>$before,'files'=>$copy];
+        return ['patch'=>$this->patchId(),'before'=>$before,'files'=>$copy,
+            'create_js_dir'=>!is_dir(dirname($this->destination(self::RETENTION_JS)))];
     }
 
     private function write(array $backup, bool $restore): void {
@@ -241,6 +253,12 @@ final class Updater {
             } else {
                 $bytes = base64_decode($restore ? $backup['files'][$name] : $item['data'], true);
                 if (hash('sha256',$bytes) !== $target) throw new \RuntimeException('Invalid content');
+                if ($name === self::RETENTION_JS && !is_dir(dirname($path))) {
+                    if ($restore || !$backup['create_js_dir'] || !mkdir(dirname($path), 0755)) {
+                        throw new \RuntimeException('Cannot create admin script directory');
+                    }
+                    $path = $this->destination($name);
+                }
                 $tmp = dirname($path) . '/.ocn-' . bin2hex(random_bytes(12)) . '.tmp';
                 $out = fopen($tmp,'xb');
                 if (!$out) throw new \RuntimeException('Cannot stage');
@@ -259,6 +277,12 @@ final class Updater {
             if (function_exists('opcache_invalidate') && str_ends_with($path,'.php')) opcache_invalidate($path,true);
             if ($this->digest($path) !== $target) throw new \RuntimeException('Write verification failed');
         }
+        if ($restore && $backup['create_js_dir']) {
+            $directory = dirname($this->destination(self::RETENTION_JS));
+            if (is_dir($directory) && scandir($directory) === ['.', '..'] && !rmdir($directory)) {
+                throw new \RuntimeException('Cannot remove admin script directory');
+            }
+        }
     }
 
     private function migrate(array $before): void {
@@ -274,6 +298,9 @@ final class Updater {
         $this->sql("INSERT INTO {$p}event SET code='re_no_promotion',description='Skip OpenCart recommendations in extension lists',`trigger`='admin/controller/marketplace/promotion/before',action='ocn/fixes.promotion',status=1,sort_order=100");
         $this->sql("INSERT INTO {$p}event SET code='re_no_featured',description='Hide featured placements in the OpenCart marketplace',`trigger`='admin/view/marketplace/marketplace_list/before',action='ocn/fixes.featured',status=1,sort_order=100");
         $this->sql("INSERT INTO {$p}event SET code='re_footer_version',description='Show Russian Edition version in the admin footer',`trigger`='admin/view/common/footer/before',action='ocn/fixes.footer',status=1,sort_order=1");
+        foreach (self::RETENTION_EVENTS as [$code, $description, $trigger, $action, $order]) {
+            $this->sql("INSERT INTO {$p}event SET code='$code',description='$description',`trigger`='$trigger',action='$action',status=1,sort_order=$order");
+        }
         if ($before['active']) {
             $this->sql("INSERT INTO {$p}event SET code='ocn_admin_sidebar',description='OCN Admin: sidebar',`trigger`='admin/view/common/column_left/before',action='extension/ocn_admin/event/sidebar',status=1,sort_order=950");
         }

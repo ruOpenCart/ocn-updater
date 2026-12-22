@@ -30,17 +30,48 @@ try {
     $patch = require $root . 'patch.php';
     foreach ($patch as $name => $change) {
         $path = $root . $name;
-        if (!is_dir(dirname($path))) mkdir(dirname($path), 0755, true);
+        $parent = $name === 'admin/view/javascript/ocn/retention.js' ? dirname($path, 2) : dirname($path);
+        if (!is_dir($parent)) mkdir($parent, 0755, true);
         if (isset($release['upload/' . $name])) file_put_contents($path, $release['upload/' . $name]->getContent());
     }
     $db = new class {
+        public array $queries = [];
+        public function query(string $sql): object {
+            $this->queries[] = $sql;
+            $admin = str_contains($sql, 'FROM test_extension_install') ? [['status' => 1, 'extension_install_id' => 42]] : [];
+            return (object)['rows' => $admin];
+        }
         public function escape(string $value): string { return $value; }
     };
     $updater = new OcnUpdater\Updater($db);
     $call = static fn(string $method, ...$args) => (new ReflectionMethod($updater, $method))->invoke($updater, ...$args);
-    $before = ['admin' => [['status' => 1]]];
+    $before = $call('records');
+    $call('migrate', $before);
+    $queries = implode("\n", $db->queries);
+    $installer = file_get_contents(dirname($base, 2) . '/upload/install/ocn_install.php');
+    foreach ([
+        'ui' => 'admin/view/marketplace/extension/after',
+        'before' => 'admin/controller/extension/*/before',
+        'after' => 'admin/controller/extension/*/after',
+    ] as $method => $trigger) {
+        $code = "re_retention_$method";
+        $action = "ocn/retention.$method";
+        verified(substr_count($queries, "'$code'") === 2 && substr_count($queries, "'$action'") === 2, "Conflict guard $code");
+        verified(str_contains($queries, "`trigger`='$trigger',action='$action',status=1"), "Migration $code");
+        verified(substr_count($installer, "'$code'") === 1 && str_contains($installer, "'$trigger', '$action'"), "Installer $code");
+    }
+    $ids = [['event_id' => 20], ['event_id' => 21], ['event_id' => 22]];
+    $call('reverse', ['before' => $before, 'after' => ['events' => $ids, 'paths' => []]]);
+    foreach ($ids as $event) {
+        verified(in_array('DELETE FROM test_event WHERE event_id=' . $event['event_id'], $db->queries, true), 'Remove registered event');
+    }
     $copy = $call('snapshot', $before);
     $call('write', $copy, false);
+    $jsDir = DIR_APPLICATION . 'view/javascript/ocn';
+    verified($copy['create_js_dir'] && is_file($jsDir . '/retention.js'), 'RE1 missing JS directory');
+    foreach (['controller/ocn/retention.php', 'language/en-gb/ocn/retention.php', 'language/ru-ru/ocn/retention.php'] as $name) {
+        verified(is_file(DIR_APPLICATION . $name), $name);
+    }
     $expected = [];
     $items = new RecursiveIteratorIterator($admin);
     foreach ($items as $file) {
@@ -67,6 +98,16 @@ try {
     file_put_contents($risk, $original);
     $call('write', $copy, true);
     verified($call('snapshot', $before) === $copy, 'RE1 snapshot after rollback');
+    verified(!is_dir($jsDir), 'Remove newly created empty directory');
+    $call('write', $copy, false);
+    file_put_contents($jsDir . '/custom.js', 'custom');
+    $call('write', $copy, true);
+    verified(file_get_contents($jsDir . '/custom.js') === 'custom', 'Preserve local files');
+    unlink($jsDir . '/custom.js');
+    $existing = $call('snapshot', $before);
+    $call('write', $existing, false);
+    $call('write', $existing, true);
+    verified(is_dir($jsDir), 'Keep pre-existing empty directory');
     echo count($patch) . ' changes, ' . count($expected) . " new paths, conflict and rollback OK\n";
 } finally {
     foreach (new RecursiveIteratorIterator(new RecursiveDirectoryIterator($root, FilesystemIterator::SKIP_DOTS), RecursiveIteratorIterator::CHILD_FIRST) as $entry) {

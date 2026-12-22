@@ -1,4 +1,4 @@
-# OCN Updater 1.0.0-beta.6
+# OCN Updater 1.0.0-beta.8
 
 > **Вы используете это ПО на свой страх и риск. Автор не несёт никакой ответственности**
 >
@@ -7,6 +7,8 @@
 > **You use this software at your own risk. The author accepts no liability whatsoever.**
 >
 > Updates and rollbacks can replace files, database structures and store data. Test the action on a test store first. Proceed on a live store only if you understand the consequences. Make an independent backup of the files and database before any destructive action.
+
+В beta.8 переход с RE1 добавляет три события для выбора судьбы данных при удалении расширения OCN. Для работы нужны все три события `re_retention_ui`, `re_retention_before` и `re_retention_after`. Откат убирает добавленные обработчики и события. Каталог `admin/view/javascript/ocn` удаляется, только если его создал патч и он пуст.
 
 Автономный патч beta.6 регистрирует события RE2 `re_no_promotion` и `re_no_featured`. Откат восстанавливает прежний обработчик и удаляет добавленные записи. Для отката старого патча используйте соответствующий ему архив центра.
 
