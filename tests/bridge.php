@@ -1,5 +1,5 @@
 <?php
-// php tests/bridge.php [RE1.zip] [updater.zip] [admin.zip]
+// php tests/bridge.php [RE1.zip] [updater.zip] [admin.zip] [staging-local/upload]
 declare(strict_types=1);
 if (PHP_SAPI !== 'cli') exit;
 
@@ -29,6 +29,11 @@ try {
     require $root . 'updater.php';
     $patch = require $root . 'patch.php';
     foreach ($patch as $name => $change) {
+        if (isset($argv[4])) {
+            // Git exports LF even when the development store uses CRLF.
+            $target = rtrim($argv[4], '/\\') . '/' . $name;
+            verified(is_file($target) && hash_file('sha256', $target) === $change['to'], "RE2 target mismatch: $name");
+        }
         $path = $root . $name;
         $parent = $name === 'admin/view/javascript/ocn/retention.js' ? dirname($path, 2) : dirname($path);
         if (!is_dir($parent)) mkdir($parent, 0755, true);
