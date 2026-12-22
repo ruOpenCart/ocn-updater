@@ -68,6 +68,7 @@ final class Updater {
             str_starts_with($name, 'image/') => [DIR_IMAGE, substr($name, 6)],
             str_starts_with($name, 'extension/') => [DIR_EXTENSION, substr($name, 10)],
             $name === self::ARCHIVE => [DIR_STORAGE, 'marketplace/ocn_admin.ocmod.zip'],
+            $name === 'system/library/retention_history.php' => [DIR_SYSTEM, 'library/retention_history.php'],
             $name === 'cron.php' => [DIR_OPENCART, 'cron.php'],
             default => [DIR_SYSTEM, 'startup.php']
         };
