@@ -161,6 +161,24 @@ class Updater extends \Opencart\System\Engine\Controller {
 		$this->document->setTitle($this->language->get('heading_title'));
 		$query = 'user_token=' . $this->session->data['user_token'];
 		$data['core_version'] = VERSION;
+		$root = dirname(__DIR__, 3);
+		$package = json_decode((string)@file_get_contents($root . '/install.json'), true);
+		$kit = json_decode((string)@file_get_contents($root . '/system/library/kit/kit.json'), true);
+		$compat = $package['compatibility'] ?? [];
+		$data['version_rows'] = [
+			'updater' => ['name' => 'OCN Updater', 'version' => $package['version'] ?? '', 'repo' => 'ruOpenCart/ocn-updater', 'docs' => 'https://opencart.name/projects/ocn/updater'],
+			'kit' => ['name' => 'OCN Kit', 'version' => $kit['version'] ?? '', 'repo' => 'ruOpenCart/ocn-kit', 'docs' => 'https://opencart.name/projects/ocn/kit'],
+			'opencart' => ['name' => 'OpenCart', 'version' => VERSION, 'repo' => 'opencart/opencart', 'docs' => 'https://opencart.name/'],
+			'php' => ['name' => 'PHP', 'version' => PHP_VERSION, 'repo' => 'php/php-src', 'docs' => 'https://www.php.net/manual/' . ($this->config->get('config_language_admin') === 'ru-ru' ? 'ru' : 'en') . '/']
+		];
+		foreach (['opencart' => VERSION, 'php' => PHP_VERSION] as $key => $version) {
+			$minimum = $compat[$key . '_min'] ?? '';
+			$tested = $compat[$key . '_tested'] ?? [];
+			$data['version_rows'][$key]['min'] = $minimum;
+			$data['version_rows'][$key]['tested'] = $tested;
+			$data['version_rows'][$key]['status'] = !$minimum ? 'unknown' : (version_compare($version, $minimum, '<')
+				? 'below' : (!$tested ? 'meets' : (in_array($version, $tested, true) ? 'tested' : 'untested')));
+		}
 		$data['home'] = $this->url->link('common/dashboard', $query);
 		$data['refresh'] = $this->url->link(self::ROUTE, $query);
 		$data['modify'] = $this->canModify();
@@ -199,6 +217,9 @@ class Updater extends \Opencart\System\Engine\Controller {
 				}
 				if (in_array($row['code'], ['re', 'ocn_updater'], true)) {
 					$row['can_preview'] = $row['can_update'] = $row['can_restore'] = false;
+				}
+				if ($row['code'] === 'ocn_updater') {
+					$data['updater_release'] = $row;
 				}
 			}
 			unset($row);

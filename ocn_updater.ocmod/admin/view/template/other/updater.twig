@@ -185,17 +185,64 @@
       </div>
     </section>
     <section class="card mt-3 mb-3" id="ocn-components" aria-labelledby="ocn-components-title">
-      <div class="card-header d-flex flex-wrap gap-2 align-items-center justify-content-between">
+      <div class="card-header">
+        <h2 class="h5 mb-0" id="ocn-version-title">{{ text_compatibility }}</h2>
+      </div>
+      <table class="table align-middle mb-0" aria-labelledby="ocn-version-title">
+        <thead>
+          <tr class="d-none d-md-table-row">
+            <th scope="col">{{ text_name }}</th>
+            <th scope="col">{{ text_version }}</th>
+            <th scope="col" class="text-center">GitHub</th>
+            <th scope="col" class="text-center">{{ text_documentation }}</th>
+            <th scope="col">{{ text_update }}</th>
+          </tr>
+        </thead>
+        <tbody>
+          {% for key, item in version_rows %}
+            <tr class="d-block d-md-table-row border-bottom p-2">
+              <th scope="row" class="d-block d-md-table-cell">
+                <span tabindex="0" data-bs-toggle="tooltip" title="{{ _context['help_' ~ key]|escape }}">
+                  {{ item.name|escape }} <i class="fa-solid fa-circle-info text-primary" aria-hidden="true"></i>
+                </span>
+              </th>
+              <td class="d-block d-md-table-cell text-break">
+                <span class="d-md-none fw-semibold">{{ text_version }} </span>{{ item.version|escape ?: '—' }}
+                {% if item.min %}<small class="d-block text-body-secondary">{{ text_minimum }} {{ item.min|escape }}</small>{% endif %}
+                {% if item.tested %}<small class="d-block text-body-secondary">{{ text_tested }} {{ item.tested|join(', ')|escape }}</small>{% endif %}
+              </td>
+              <td class="d-inline-block d-md-table-cell text-center">
+                <a class="btn btn-outline-primary btn-sm" href="https://github.com/{{ item.repo|escape }}" target="_blank" rel="noopener noreferrer"
+                   aria-label="GitHub · {{ item.name|escape }}">
+                  <i class="fa-brands fa-github" aria-hidden="true"></i> <span class="d-md-none">GitHub</span>
+                </a>
+              </td>
+              <td class="d-inline-block d-md-table-cell text-center">
+                <a class="btn btn-outline-primary btn-sm" href="{{ item.docs|escape }}" target="_blank" rel="noopener noreferrer"
+                   aria-label="{{ text_documentation }} · {{ item.name|escape }}">
+                  <i class="fa-solid fa-book-open" aria-hidden="true"></i> <span class="d-md-none">{{ text_documentation }}</span>
+                </a>
+              </td>
+              <td class="d-block d-md-table-cell">
+                {% if key == 'updater' %}
+                  {% set state = updater_release.state ?? 'unchecked' %}
+                  <span class="badge text-wrap text-bg-{{ state == 'current' ? 'success' : (state in ['manual','available'] ? 'primary' : 'secondary') }}">
+                    {{ state == 'manual' ? pkg_available : _context['pkg_' ~ state] }}{% if state in ['manual','available'] %} · {{ updater_release.latest|escape }}{% endif %}
+                  </span>
+                  {% if state == 'manual' %}<small class="d-block">{{ pkg_manual }}</small>{% endif %}
+                  {% if updater_release.checked %}<small class="d-block text-body-secondary">{{ updater_release.checked|escape }} UTC</small>{% endif %}
+                {% elseif key == 'kit' %}
+                  <span class="text-body-secondary">{{ text_bundled }}</span>
+                {% else %}
+                  <span class="badge text-wrap text-bg-{{ item.status in ['tested','meets'] ? 'success' : (item.status == 'below' ? 'danger' : 'warning') }}">{{ _context['status_' ~ item.status] }}</span>
+                {% endif %}
+              </td>
+            </tr>
+          {% endfor %}
+        </tbody>
+      </table>
+      <div class="card-header">
         <h2 class="h5 mb-0" id="ocn-components-title">{{ text_components }} ({{ components|length }})</h2>
-        <div class="d-flex flex-wrap gap-3">
-          <a href="https://github.com/ruOpenCart/ocn-updater" target="_blank" rel="noopener noreferrer">
-            <i class="fa-brands fa-github" aria-hidden="true"></i> OCN Updater
-          </a>
-          <a href="https://github.com/ruOpenCart/ocn-kit" target="_blank" rel="noopener noreferrer"
-             data-bs-toggle="tooltip" title="{{ help_kit|escape }}">
-            <i class="fa-brands fa-github" aria-hidden="true"></i> OCN Kit
-          </a>
-        </div>
       </div>
       <div class="card-body">
         {% if package_notice %}

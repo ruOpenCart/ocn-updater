@@ -179,6 +179,18 @@ foreach (['ru-ru', 'en-gb'] as $locale) {
 		foreach (['ocn-updater', 'ocn-kit'] as $repository) {
 			checkUI(str_contains($response->output, 'href="https://github.com/ruOpenCart/' . $repository . '" target="_blank" rel="noopener noreferrer"'), 'Read-only GitHub link ' . $repository);
 		}
+		$versionTable = explode('</table>', explode('aria-labelledby="ocn-version-title">', $response->output, 2)[1] ?? '', 2)[0];
+		$package = json_decode(file_get_contents($admin . '../install.json'), true, 16, JSON_THROW_ON_ERROR);
+		$kit = json_decode(file_get_contents($admin . '../system/library/kit/kit.json'), true, 16, JSON_THROW_ON_ERROR);
+		foreach ([$package['version'], $kit['version'], VERSION, PHP_VERSION, $language->get('status_tested'),
+			$language->get('status_meets'), $language->get('text_bundled'), $language->get('pkg_available')] as $value) {
+			checkUI(str_contains($versionTable, $value), 'Missing version or status ' . $value);
+		}
+		foreach (['https://opencart.name/projects/ocn/updater', 'https://opencart.name/projects/ocn/kit', 'https://opencart.name/',
+			'https://www.php.net/manual/' . ($locale === 'ru-ru' ? 'ru' : 'en') . '/'] as $url) {
+			checkUI(str_contains($versionTable, 'href="' . $url . '" target="_blank" rel="noopener noreferrer"'), 'Read-only documentation ' . $url);
+		}
+		checkUI(substr_count($versionTable, 'aria-label=') === 8 && substr_count($versionTable, 'data-bs-toggle="tooltip"') === 4, 'Version link labels and tooltips');
 		checkUI(str_contains($response->output, 'data-bs-toggle="tooltip" title="' . ($locale === 'ru-ru' ? 'OCN Kit — встроенная' : 'OCN Kit is the built-in')), 'Localized Kit tooltip');
 		$controller->apply();
 		$controller->refresh();
