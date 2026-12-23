@@ -16,7 +16,8 @@ if (!$target || !str_contains(file_get_contents($target.'/system/startup.php'), 
     throw new RuntimeException('Expected staged RE2 with OCN Admin ' . \OcnUpdater\Updater::ADMIN_TARGET);
 }
 $paths = [
-    'admin/controller/ocn/fixes.php', 'catalog/model/catalog/product.php', 'image/catalog/ocn-re.png', 'cron.php',
+    'admin/controller/ocn/fixes.php', 'catalog/model/catalog/product.php',
+    'catalog/controller/startup/session.php', 'system/library/session/re_db.php', 'system/library/re_index.php', 'image/catalog/ocn-re.png', 'cron.php',
     'system/library/retention_history.php',
     'system/library/retention_comparison.php',
     'system/library/re_scheduler.php',
@@ -24,14 +25,18 @@ $paths = [
     'extension/ocn_admin/admin/language/en-gb/event/management.php',
     'extension/ocn_admin/admin/language/ru-ru/event/management.php',
     'extension/ocn_admin/admin/language/en-gb/other/service_demo.php',
+    'extension/ocn_admin/admin/language/en-gb/other/service_performance.php',
     'extension/ocn_admin/admin/language/ru-ru/other/service_demo.php',
+    'extension/ocn_admin/admin/language/ru-ru/other/service_performance.php',
     'extension/ocn_admin/admin/model/demo_images.php',
     'extension/ocn_admin/admin/model/demo_manifest.php',
     'extension/ocn_admin/admin/model/other/references.php',
     'extension/ocn_admin/admin/model/service_demo.php',
+    'extension/ocn_admin/admin/model/service_performance.php',
     'extension/ocn_admin/admin/view/javascript/extensions.js',
     'extension/ocn_admin/admin/view/template/event/extensions.twig',
     'extension/ocn_admin/admin/view/template/event/service_demo.twig',
+    'extension/ocn_admin/admin/view/template/event/service_performance.twig',
     'extension/ocn_admin/admin/controller/event/service.php',
     'extension/ocn_admin/admin/controller/event/toolbar.php',
     'extension/ocn_admin/admin/language/en-gb/event/tools.php',
@@ -128,6 +133,7 @@ foreach (new RecursiveIteratorIterator(new RecursiveDirectoryIterator($src, File
     $zip[$name] = $bytes;
 }
 foreach (['LICENSE','LICENSE.ru.txt'] as $name) $zip['system/library/licenses/'.$name] = file_get_contents(__DIR__.'/'.$name);
+$zip['system/library/re_index.php'] = file_get_contents($target.'/system/library/re_index.php');
 $zip['system/library/patch.php'] = "<?php\nreturn ".var_export($patch,true).";\n";
 unset($zip);
 if (!rename($tmp,$out)) throw new RuntimeException('Cannot write package');
