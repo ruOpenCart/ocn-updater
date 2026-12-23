@@ -176,6 +176,10 @@ foreach (['ru-ru', 'en-gb'] as $locale) {
 		$user->denied = $denied;
 		$controller->index();
 		checkUI(!str_contains($response->output, '<form'), 'Read only');
+		foreach (['ocn-updater', 'ocn-kit'] as $repository) {
+			checkUI(str_contains($response->output, 'href="https://github.com/ruOpenCart/' . $repository . '" target="_blank" rel="noopener noreferrer"'), 'Read-only GitHub link ' . $repository);
+		}
+		checkUI(str_contains($response->output, 'data-bs-toggle="tooltip" title="' . ($locale === 'ru-ru' ? 'OCN Kit — встроенная' : 'OCN Kit is the built-in')), 'Localized Kit tooltip');
 		$controller->apply();
 		$controller->refresh();
 		$controller->preview();

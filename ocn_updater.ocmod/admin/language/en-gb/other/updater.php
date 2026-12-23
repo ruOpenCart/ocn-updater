@@ -68,6 +68,7 @@ $_['text_fail'] = 'Failed';
 $_['text_no_checks'] = 'No check results available.';
 $_['text_files'] = 'Update files';
 $_['text_components'] = 'Components and versions';
+$_['help_kit'] = 'OCN Kit is the built-in library of shared OCN components. The Update Center uses it to display risk warnings.';
 $_['text_safety'] = 'Backup and recovery';
 $_['text_local'] = 'This package includes a test update from 4.1.0.4.RE1 to 4.1.0.4.RE2. Use it only on a copy of your store. Checks run locally.';
 $_['text_copy'] = 'Before applying the update, the center backs up only affected files and database records. Make a separate full backup of the store files and database.';

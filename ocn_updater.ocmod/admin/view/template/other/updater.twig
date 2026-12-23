@@ -185,7 +185,18 @@
       </div>
     </section>
     <section class="card mt-3 mb-3" id="ocn-components" aria-labelledby="ocn-components-title">
-      <h2 class="card-header h5" id="ocn-components-title">{{ text_components }} ({{ components|length }})</h2>
+      <div class="card-header d-flex flex-wrap gap-2 align-items-center justify-content-between">
+        <h2 class="h5 mb-0" id="ocn-components-title">{{ text_components }} ({{ components|length }})</h2>
+        <div class="d-flex flex-wrap gap-3">
+          <a href="https://github.com/ruOpenCart/ocn-updater" target="_blank" rel="noopener noreferrer">
+            <i class="fa-brands fa-github" aria-hidden="true"></i> OCN Updater
+          </a>
+          <a href="https://github.com/ruOpenCart/ocn-kit" target="_blank" rel="noopener noreferrer"
+             data-bs-toggle="tooltip" title="{{ help_kit|escape }}">
+            <i class="fa-brands fa-github" aria-hidden="true"></i> OCN Kit
+          </a>
+        </div>
+      </div>
       <div class="card-body">
         {% if package_notice %}
           <div class="alert {{ package_notice starts with 'success_' ? 'alert-success' : 'alert-danger' }}" role="alert">{{ _context[package_notice] }}</div>
