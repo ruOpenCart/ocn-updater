@@ -16,7 +16,7 @@ if (!$target || !str_contains(file_get_contents($target.'/system/startup.php'), 
     throw new RuntimeException('Expected staged RE2 with OCN Admin ' . \OcnUpdater\Updater::ADMIN_TARGET);
 }
 $paths = [
-    'admin/controller/ocn/fixes.php', 'image/catalog/ocn-re.png', 'cron.php',
+    'admin/controller/ocn/fixes.php', 'catalog/model/catalog/product.php', 'image/catalog/ocn-re.png', 'cron.php',
     'system/library/retention_history.php',
     'system/library/retention_comparison.php',
     'system/library/re_scheduler.php',

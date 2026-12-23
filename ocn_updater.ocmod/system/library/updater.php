@@ -72,7 +72,9 @@ final class Updater {
             $name === 'system/library/retention_comparison.php' => [DIR_SYSTEM, 'library/retention_comparison.php'],
             $name === 'system/library/re_scheduler.php' => [DIR_SYSTEM, 'library/re_scheduler.php'],
             $name === 'cron.php' => [DIR_OPENCART, 'cron.php'],
-            default => [DIR_SYSTEM, 'startup.php']
+            $name === 'catalog/model/catalog/product.php' => [DIR_OPENCART, $name],
+            $name === 'system/startup.php' => [DIR_SYSTEM, 'startup.php'],
+            default => throw new \RuntimeException('Unknown destination')
         };
         $base = realpath($root);
         if (!$base) throw new \RuntimeException('Missing destination');
