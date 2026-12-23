@@ -1,4 +1,6 @@
-# OCN Updater 1.0.0-beta.8
+# <img src="images/icon.png" width="40" height="40" align="absmiddle" alt=""> OCN Updater 1.0.0-beta.8
+
+![OCN — Обновление для OpenCart 4.1](images/banner.png)
 
 > **Вы используете это ПО на свой страх и риск. Автор не несёт никакой ответственности**
 >
