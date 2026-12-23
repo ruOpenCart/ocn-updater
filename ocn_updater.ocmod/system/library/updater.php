@@ -7,7 +7,7 @@ namespace OcnUpdater;
 final class Updater {
     private const FROM = '4.1.0.4.RE1';
     private const TO = '4.1.0.4.RE2';
-    public const ADMIN_TARGET = '1.1.0-beta.6';
+    public const ADMIN_TARGET = '1.1.0-beta.7';
     private const ARCHIVE = 'system/storage/marketplace/ocn_admin.ocmod.zip';
     private const RETENTION_JS = 'admin/view/javascript/ocn/retention.js';
     private const RETENTION_EVENTS = [
@@ -71,6 +71,9 @@ final class Updater {
             $name === 'system/library/retention_history.php' => [DIR_SYSTEM, 'library/retention_history.php'],
             $name === 'system/library/retention_comparison.php' => [DIR_SYSTEM, 'library/retention_comparison.php'],
             $name === 'system/library/re_scheduler.php' => [DIR_SYSTEM, 'library/re_scheduler.php'],
+            $name === 'system/library/re_index.php' => [DIR_SYSTEM, 'library/re_index.php'],
+            $name === 'system/library/session/re_db.php' => [DIR_SYSTEM, 'library/session/re_db.php'],
+            $name === 'catalog/controller/startup/session.php' => [DIR_OPENCART, $name],
             $name === 'cron.php' => [DIR_OPENCART, 'cron.php'],
             $name === 'catalog/model/catalog/product.php' => [DIR_OPENCART, $name],
             $name === 'system/startup.php' => [DIR_SYSTEM, 'startup.php'],
@@ -145,6 +148,19 @@ final class Updater {
             !str_starts_with($name, 'extension/') || !empty($db['admin'][0]['status'])));
     }
 
+    private function categoryIndex(): \Opencart\System\Library\ReIndex {
+        // On RE1 the matching core library has not been deployed yet.
+        if (!class_exists(\Opencart\System\Library\ReIndex::class, false)) {
+            require_once __DIR__ . '/re_index.php';
+        }
+        return new \Opencart\System\Library\ReIndex($this->db, DB_PREFIX);
+    }
+
+    private function performanceSettings(bool $lock = false): array {
+        return $this->sql("SELECT setting_id FROM " . DB_PREFIX . "setting WHERE store_id=0
+            AND `key` IN ('re_skip_empty_sessions','re_catalog_fast')" . ($lock ? ' FOR UPDATE' : ''))->rows;
+    }
+
     public function inspect(): array {
         $p = DB_PREFIX;
         $checks = [];
@@ -174,6 +190,17 @@ final class Updater {
         } else {
             $safe = count($db['admin']) === 1 && $db['admin'][0]['version'] === ($atTarget ? self::ADMIN_TARGET : '1.0.0')
                 && (!$db['active'] || $db['admin'][0]['status']) && ($atTarget || (!$db['events'] && !$db['paths']));
+        }
+        if (!$undo && !$recovery && !$atTarget) {
+            $index = $this->categoryIndex()->state();
+            $check('category_path(path_id)', $index !== 'conflict', match ($index) {
+                'missing' => $this->t('Будет создан индекс. Требуется право ALTER.', 'Will add an index. ALTER privilege required.'),
+                'conflict' => $this->t('Имя индекса занято.', 'Index name conflict.'),
+                default => $this->t('Существующий индекс сохранится.', 'Existing index will be preserved.'),
+            });
+            $clear = !$this->performanceSettings();
+            $check($this->t('Настройки оптимизации', 'Performance settings'), $clear,
+                $clear ? 'OK' : $this->t('Ключи настроек уже используются.', 'Setting keys are already in use.'));
         }
         $check($this->t('Регистрация и события','Registration and events'), $safe, $safe ? 'OCN Admin ' . $db['admin'][0]['version'] : $this->t('Конфликт версии, регистрации или событий','Version, registration or event conflict'));
         $maintenance = $this->sql("SELECT value FROM {$p}setting WHERE store_id=0 AND code='config' AND `key`='config_maintenance'")->rows;
@@ -317,6 +344,9 @@ final class Updater {
     private function reverse(array $j): void {
         $p = DB_PREFIX;
         $admin = $j['before']['admin'][0];
+        // The bridge requires both keys to be absent on RE1. Leave other preferences alone.
+        $this->sql("DELETE FROM {$p}setting WHERE store_id=0 AND code='re_performance'
+            AND `key` IN ('re_skip_empty_sessions','re_catalog_fast') AND value='0' AND serialized=0");
         $this->sql("UPDATE {$p}extension_install SET version='1.0.0' WHERE extension_install_id=" . (int)$admin['extension_install_id']);
         foreach ($j['after']['events'] as $event) {
             $this->sql("DELETE FROM {$p}event WHERE event_id=" . (int)$event['event_id']);
@@ -356,12 +386,20 @@ final class Updater {
             $report = $this->inspect();
             if (!$report[$undo ? 'can_rollback' : 'can_apply']) throw new \RuntimeException('Preflight failed');
             $j = $undo ? $this->journal() : $this->snapshot($before);
+            if (!$undo) {
+                if ($this->performanceSettings(true)) throw new \RuntimeException('Performance setting conflict');
+                if ($this->categoryIndex()->state() === 'missing') $j['path_index'] = bin2hex(random_bytes(16));
+            }
             $phase = $undo ? ($j['phase'] === 'applying' ? 'applying' : 'undoing') : 'applying';
             // Persist the recovery point before changing the first file.
             if ($report['state'] !== 'recovery') $j['maintenance'] = $this->maintenance('1');
             $this->save($phase, $j);
             $this->sql('COMMIT');
+            // Never run DDL inside either transaction. Recovery uses the durable
+            // marker to identify the exact key even if the ALTER response was lost.
+            if (isset($j['path_index'])) $this->categoryIndex()->set(!$undo, $j['path_index']);
             $this->sql('START TRANSACTION');
+            if (!$undo && $this->performanceSettings(true)) throw new \RuntimeException('Performance setting conflict');
             if ($this->records(true) !== $before) throw new \RuntimeException('Registration changed');
             $this->maintenance($j['maintenance']);
             $this->write($j, $undo);
@@ -379,6 +417,7 @@ final class Updater {
             // On an interrupted commit, the durable phase tells us which database snapshot won.
             $pending = $this->journal();
             if (!$undo && ($pending['phase'] ?? '') === 'applying' && isset($j)) {
+                if (isset($pending['path_index'])) $this->categoryIndex()->set(false, $pending['path_index']);
                 $this->write($pending,true);
                 $this->sql('START TRANSACTION');
                 try {
