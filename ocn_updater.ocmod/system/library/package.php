@@ -10,7 +10,7 @@ final class Package {
     public string $xml = '';
 
     private const ROUTES = [
-        'admin' => 'other/admin', 'benefits' => 'module/benefits', 'captcha_yandex' => 'captcha/yandex',
+        'backup' => 'module/backup', 'admin' => 'other/admin', 'benefits' => 'module/benefits', 'captcha_yandex' => 'captcha/yandex',
         'cdek' => 'shipping/cdek', 'collections' => 'module/collections', 'currency_cbr' => 'currency/cbr',
         'exchange' => 'module/exchange', 'feedback' => 'module/feedback', 'filters' => 'module/filters',
         'footer' => 'module/footer', 'language_russian' => 'language/russian', 'menu_builder' => 'module/menu_builder',
