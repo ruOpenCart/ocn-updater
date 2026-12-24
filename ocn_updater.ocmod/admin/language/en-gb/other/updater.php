@@ -71,6 +71,7 @@ $_['text_components'] = 'Components and versions';
 $_['text_compatibility'] = 'Version and compatibility';
 $_['text_name'] = 'Name';
 $_['text_version'] = 'Version';
+$_['text_release_forum'] = 'On the forum';
 $_['text_documentation'] = 'Documentation';
 $_['text_update'] = 'Update';
 $_['text_minimum'] = 'Minimum';

@@ -71,6 +71,7 @@ $_['text_components'] = 'Компоненты и версии';
 $_['text_compatibility'] = 'Версия и совместимость';
 $_['text_name'] = 'Наименование';
 $_['text_version'] = 'Версия';
+$_['text_release_forum'] = 'На форуме';
 $_['text_documentation'] = 'Документация';
 $_['text_update'] = 'Обновление';
 $_['text_minimum'] = 'Минимум';
