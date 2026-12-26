@@ -70,6 +70,17 @@ try {
     foreach ($ids as $event) {
         verified(in_array('DELETE FROM test_event WHERE event_id=' . $event['event_id'], $db->queries, true), 'Remove registered event');
     }
+    $modified = ['catalog/model/checkout/order.php', 'system/library/cart/cart.php', 'admin/view/template/sale/returns_form.twig'];
+    verified($call('overrides', array_keys($patch)) === [], 'No OCMOD copies');
+    foreach ([...$modified, 'catalog/controller/checkout/checkout.php'] as $name) {
+        $path = DIR_EXTENSION . 'ocmod/' . $name;
+        if (!is_dir(dirname($path))) mkdir(dirname($path), 0755, true);
+        file_put_contents($path, 'copy');
+    }
+    $found = $call('overrides', array_keys($patch));
+    sort($found);
+    sort($modified);
+    verified($found === $modified, 'OCMOD copies of migrated files only');
     $copy = $call('snapshot', $before);
     $call('write', $copy, false);
     verified(is_file(DIR_SYSTEM . 'library/retention_history.php'), 'Retention cleanup library');

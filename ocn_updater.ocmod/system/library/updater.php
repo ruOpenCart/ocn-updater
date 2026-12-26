@@ -155,6 +155,12 @@ final class Updater {
             !str_starts_with($name, 'extension/') || !empty($db['admin'][0]['status'])));
     }
 
+    // OpenCart 4.1 loads a modified copy instead of the original file and keeps it after the original is replaced.
+    private function overrides(array $files): array {
+        clearstatcache();
+        return array_values(array_filter($files, static fn($name) => is_file(DIR_EXTENSION . 'ocmod/' . $name)));
+    }
+
     private function categoryIndex(): \Opencart\System\Library\ReIndex {
         // On RE1 the matching core library has not been deployed yet.
         if (!class_exists(\Opencart\System\Library\ReIndex::class, false)) {
@@ -222,14 +228,21 @@ final class Updater {
                 $hash = $this->digest($path);
                 $needed[is_dir(dirname($path)) ? dirname($path) : dirname($path, 2)] = true;
                 $valid = $recovery ? in_array($hash, [$item['from'],$item['to']], true) : $hash === $item[$undo || $atTarget ? 'to' : 'from'];
-                if (!$valid || hash('sha256', base64_decode($item['data'], true)) !== $item['to']
-                    || is_file(DIR_STORAGE . 'modification/' . $name)) $bad[] = $name;
+                if (!$valid || hash('sha256', base64_decode($item['data'], true)) !== $item['to']) $bad[] = $name;
             } catch (\Throwable) {
                 $bad[] = $name;
             }
         }
         $check($this->t('Файлы и права записи','Files and write access'), !$bad, $bad ? implode(', ', $bad) : count($files) . ' · SHA-256');
         $free = $needed ? min(array_map('disk_free_space', array_keys($needed))) : false;
+        // Recovery must stay available, and an installed RE2 has nothing left to replace.
+        if (!$recovery && !$atTarget) {
+            $copies = $this->overrides($files);
+            $check($this->t('Модификаторы OCMOD','OCMOD modifications'), !$copies, $copies
+                ? $this->t('Отключите модификаторы этих файлов и обновите кеш в разделе «Расширения → Модификации»: ',
+                    'Disable the modifications of these files and refresh the cache in Extensions → Modifications: ') . implode(', ', $copies)
+                : 'OK');
+        }
         $check($this->t('Свободное место','Free space'), $free !== false && $free >= 1048576,
             $free === false ? $this->t('Недоступно','Unavailable') : floor($free / 1048576) . ' MiB / ' . $this->t('требуется 1 МиБ','1 MiB required'));
         $ok = !in_array(false, array_column($checks,'ok'), true);
