@@ -60,11 +60,11 @@ if (is_file($manifest)) {
     check(!array_diff($expected, $codes, ['ocn_backup']), 'An RE package is missing');
 }
 $queue = [];
-fails('missing', fn() => $github->latest('ocn_other'));
-fails('missing', fn() => $github->latest('../opencart'));
+fails('missing', fn() => $github->direct('ocn_other'));
+fails('missing', fn() => $github->direct('../opencart'));
 $zip = "PK\x03\x04" . 'archive';
 $digest = hash('sha256', $zip);
-foreach ($codes as $code) {
+foreach (['ocn_backup', ...$codes] as $code) {
     $repo = match ($code) {
         're' => 'opencart',
         'ocn_language_russian' => 'opencart-language-russian-4',
@@ -84,49 +84,68 @@ foreach ($codes as $code) {
     $release = ['draft' => false, 'prerelease' => false, 'tag_name' => $tag,
         'assets' => [['name' => 'ocn_language_russian.install.zip'], $metadata]];
     $queue[] = [$api, 200, json_encode($release)];
-    $result = $github->latest($code);
+    $result = $github->direct($code);
     check($result === ['version' => ltrim($tag, 'v'), 'url' => "https://github.com/ruOpenCart/$repo/releases/tag/$tag",
         'asset' => $asset, 'sha256' => $digest], 'Wrong release for ' . $code);
+    $catalog[$code] = $result;
     if ($code === 'ocn_admin') {
         foreach (['1.0.0', 'v01.0.0', 'v1.0.0-beta.1', 'v1.0.0+foo', 'v1.0.0/../bad'] as $badTag) {
             $queue[] = [$api, 200, json_encode(['tag_name' => $badTag] + $release)];
-            fails('missing', fn() => $github->latest($code));
+            fails('missing', fn() => $github->direct($code));
         }
     }
 }
 foreach ([['draft' => true], ['prerelease' => true], ['assets' => []], ['tag_name' => 'v4.1.0.4.RE1']] as $change) {
     $queue[] = [$api, 200, json_encode($change + $release)];
-    fails('missing', fn() => $github->latest('re'));
+    fails('missing', fn() => $github->direct('re'));
 }
 foreach ([['size' => 67108865], ['digest' => null], ['digest' => 'md5:' . $digest], ['browser_download_url' => 'https://other.test/']] as $change) {
     $queue[] = [$api, 200, json_encode(['assets' => [$change + $metadata]] + $release)];
-    fails('unverified', fn() => $github->latest('re'));
+    fails('unverified', fn() => $github->direct('re'));
 }
 foreach ([0 => 'network', 404 => 'missing', 503 => 'network', 302 => 'unverified', 200 => 'network'] as $status => $reason) {
     $queue[] = [$api, $status, 'bad JSON'];
-    fails($reason, fn() => $github->latest('re'));
+    fails($reason, fn() => $github->direct('re'));
 }
 foreach ([403, 429] as $status) {
     $limited = new Github();
     $queue[] = [$api, $status];
-    fails('rate_limit', fn() => $limited->latest('re'));
-    fails('rate_limit', fn() => $limited->latest('ocn_admin'));
+    fails('rate_limit', fn() => $limited->direct('re'));
+    fails('rate_limit', fn() => $limited->direct('ocn_admin'));
 }
 
+$endpoint = 'https://opencart.name/updates/v1.json';
+$document = ['format'=>1,'generated_at'=>gmdate('Y-m-d\TH:i:s\Z'),'packages'=>$catalog];
+$queue[] = [$endpoint, 200, json_encode($document)];
+foreach ($github->sources() as $key) check($github->latest($key) === $catalog[$key], 'Single request');
+foreach (['url','version','sha256','timestamp','absent'] as $key) {
+    $bad = $document;
+    if ($key === 'timestamp') $bad['generated_at'] = '2020-01-01T00:00:00Z';
+    elseif ($key === 'absent') unset($bad['packages']['ocn_admin']);
+    else $bad['packages']['ocn_admin'][$key] = 'invalid';
+    $queue[] = [$endpoint, 200, json_encode($bad)];
+    try { (new Github())->catalog(); throw new \LogicException('Bad catalog accepted'); }
+    catch (\RuntimeException $error) { check(!$queue, 'Catalog was fetched'); }
+}
 $path = tempnam(sys_get_temp_dir(), 'ocn-test-');
 $redirect = 'https://release-assets.githubusercontent.com/github-production-release-asset/123/abc?x=1';
 try {
     foreach (['asset', 'url', 'sha256'] as $field) {
         fails('unverified', fn() => $github->download('re', [$field => ''] + $result, $path));
     }
+    $queue[] = [$api, 200, json_encode($release)];
+    fails('unverified', fn() => $github->download('re', ['sha256'=>str_repeat('b',64)] + $result, $path));
     foreach (['http://objects.githubusercontent.com/a', 'https://release-assets.githubusercontent.com.invalid/a',
         'https://objects.githubusercontent.com@other.test/path', 'https://localhost/a', 'file:///tmp/foo'] as $url) {
-        $queue[] = [$asset, 302, '', $url];
+        $queue[] = [$api, 200, json_encode($release)];
+    $queue[] = [$asset, 302, '', $url];
         fails('unverified', fn() => $github->download('re', $result, $path));
     }
+    $queue[] = [$api, 200, json_encode($release)];
     $queue[] = [$asset, 200, $zip . 'extra'];
     fails('unverified', fn() => $github->download('re', $result, $path));
     check(file_get_contents($path) === '', 'Bad archive retained');
+    $queue[] = [$api, 200, json_encode($release)];
     $queue[] = [$asset, 302, 'Ignore redirect body', $redirect];
     $queue[] = [$redirect, 200, str_split($zip, 3)];
     $github->download('re', $result, $path);
@@ -136,4 +155,4 @@ try {
 } finally {
     unlink($path);
 }
-echo "OK: 28 GitHub sources, stable releases, rate limits, redirects and verified ZIP staging\n";
+echo "OK: 29 catalog entries, independent GitHub checks, stable releases, rate limits, redirects and verified ZIP staging\n";

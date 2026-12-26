@@ -3,7 +3,7 @@ declare(strict_types=1);
 
 namespace OcnUpdater;
 
-require_once __DIR__ . '/components.php';
+if (!class_exists(Components::class, false)) require_once __DIR__ . '/components.php';
 
 use RuntimeException as Failure;
 

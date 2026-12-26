@@ -269,11 +269,55 @@
                 <span role="status" aria-live="polite"></span>
               </div>
             </form>
-            <script src="../extension/ocn_updater/admin/view/javascript/components.js" defer></script>
+            <script src="../extension/ocn_updater/admin/view/javascript/components.js?v=22" defer></script>
           {% elseif inspection_failed %}
             <p class="alert alert-info mb-0">{{ text_read_only }}</p>
           {% endif %}
           <p class="form-text mt-2 mb-0">{{ text_component_backup }}</p>
+          {% if modify %}
+            <section id="ocn-batch" class="border rounded mt-3 p-3" aria-live="polite">
+              <h3 class="h6">{{ text_batch }}</h3>
+              {% if queue %}
+                <div class="alert {{ queue.status == 'failed' ? 'alert-danger' : (queue.status == 'done' ? 'alert-success' : 'alert-info') }}">
+                  {{ _context['queue_' ~ queue.status] }} · {{ queue.done }}/{{ queue.items|length }}
+                  {% if queue.error %}{{ _context['package_error_' ~ queue.error] }}{% endif %}
+                </div>
+                <ol class="text-break">
+                  {% for item in queue.items %}
+                    <li>{{ item.code|escape }} · {{ item.current|escape }} → {{ item.latest|escape }} {% if loop.index <= queue.done %}✓{% endif %}</li>
+                  {% endfor %}
+                </ol>
+                {% if queue.status == 'planned' %}
+                  <form action="{{ component_actions.batch }}" method="post">
+                    <input type="hidden" name="action" value="start"/>
+                    <input type="hidden" name="revision" value="{{ queue.revision|escape }}"/>
+                    <input type="hidden" name="point_confirm" data-target="batch" value="{{ backup_progress.target == 'batch' and backup_progress.revision == queue.revision ? backup_progress.point_confirm|escape : '' }}"/>
+                    <label class="d-block mb-2"><input class="form-check-input me-2" type="checkbox" name="confirm" value="1" required/>{{ confirm_batch }}</label>
+                    <button type="submit" class="btn btn-primary text-wrap">{{ backup_installed ? (backup_progress.target == 'batch' and backup_progress.revision == queue.revision ? button_point_apply : button_point_queue) : button_begin }}</button>
+                  </form>
+                {% elseif queue.status == 'running' %}
+                  <form id="ocn-step" action="{{ component_actions.batch }}" method="post">
+                    <input type="hidden" name="action" value="step"/>
+                    <input type="hidden" name="revision" value="{{ queue.revision|escape }}"/>
+                    <input type="hidden" name="step" value="{{ queue.token|escape }}"/>
+                    <button type="submit" class="btn btn-primary">{{ button_next }}</button>
+                  </form>
+                  {% if advance %}<script src="../extension/ocn_updater/admin/view/javascript/advance.js" defer></script>{% endif %}
+                {% endif %}
+                <form action="{{ component_actions.batch }}" method="post" class="mt-2">
+                  <input type="hidden" name="action" value="cancel"/>
+                  <input type="hidden" name="revision" value="{{ queue.revision|escape }}"/>
+                  <button type="submit" class="btn btn-outline-secondary">{{ queue.status in ['failed','done'] ? button_close_queue : button_stop }}</button>
+                </form>
+              {% else %}
+                <p class="mb-2">{{ text_batch_help }}</p>
+                <form action="{{ component_actions.batch }}" method="post" id="ocn-plan">
+                  <input type="hidden" name="action" value="plan"/>
+                  <button class="btn btn-outline-primary" type="submit" disabled>{{ button_plan }}</button>
+                </form>
+              {% endif %}
+            </section>
+          {% endif %}
         {% endif %}
       </div>
       {% if components %}
@@ -289,6 +333,9 @@
             {% for row in components %}
               <tr class="d-block d-lg-table-row border-bottom p-2" data-component="{{ row.code|escape }}">
                 <th scope="row" class="d-block d-lg-table-cell text-break">
+                  {% if modify and not queue and row.can_update and row.code != 'ocn_updater' %}
+                    <input type="checkbox" class="form-check-input me-2" name="selected[{{ row.code|escape }}]" form="ocn-plan" value="{{ row.revision|escape }}" aria-label="{{ text_select }} {{ row.name|escape }}"/>
+                  {% endif %}
                   {{ row.name|escape }}<small class="d-block fw-normal text-body-secondary">{{ row.code|escape }}</small>
                 </th>
                 <td class="d-block d-lg-table-cell text-break">
@@ -320,6 +367,11 @@
                   {% else %}—{% endif %}
                 </td>
                 <td class="d-block d-lg-table-cell">
+                  {% if row.code == 'ocn_backup' and backup_link %}
+                    <a href="{{ backup_link }}" class="btn btn-sm btn-outline-primary text-wrap">{{ text_backup_version }}</a>
+                    <small class="d-block mt-1">{{ text_backup_route }}</small>
+                  {% endif %}
+                  {% if row.code == 'ocn_updater' %}<small class="d-block mb-1">{{ text_self }}</small>{% endif %}
                   {% if modify and (row.can_preview or row.can_update or row.can_restore) %}
                     {% if row.can_preview %}
                       <form method="post" action="{{ component_actions.preview }}" data-action="preview" class="mb-1">

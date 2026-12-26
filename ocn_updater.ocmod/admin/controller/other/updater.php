@@ -187,6 +187,14 @@ class Updater extends \Opencart\System\Engine\Controller {
 		$data['package_notice'] = $this->session->data['ocn_updater_package_notice'] ?? '';
 		unset($this->session->data['ocn_updater_package_notice']);
 		$data['backup_installed'] = $this->backupInstalled();
+		if ($data['backup_installed'] && $this->user->hasPermission('access', 'extension/ocn_backup/module/backup')) {
+			$data['backup_link'] = $this->url->link('extension/ocn_backup/module/backup', $query);
+		}
+		if ($data['modify']) {
+			$data['queue'] = $this->session->data['ocn_batch'] ?? [];
+			$data['advance'] = !empty($this->session->data['ocn_batch_advance']);
+		}
+		unset($this->session->data['ocn_batch_advance']);
 		if ($data['backup_installed'] && $data['modify'] && !empty($this->session->data['ocn_updater_pending'])) {
 			$data['backup_progress'] = $this->backupProgress();
 			$data['backup_poll'] = $this->url->link(self::ROUTE . '.progress', $query);
@@ -215,8 +223,11 @@ class Updater extends \Opencart\System\Engine\Controller {
 				if (!preg_match('~^https://github\.com/ruOpenCart/[a-zA-Z0-9_-]+/releases/(?:tag/[a-zA-Z0-9_.+-]+|latest)$~D', $row['url'])) {
 					$row['url'] = '';
 				}
-				if (in_array($row['code'], ['re', 'ocn_updater'], true)) {
+				if (in_array($row['code'], ['re', 'ocn_backup'], true)) {
 					$row['can_preview'] = $row['can_update'] = $row['can_restore'] = false;
+				}
+				if ($row['can_update'] && $row['code'] !== 'ocn_updater') {
+					$data['selectable'] = true;
 				}
 				if ($row['code'] === 'ocn_updater') {
 					$data['updater_release'] = $row;
@@ -225,7 +236,7 @@ class Updater extends \Opencart\System\Engine\Controller {
 			unset($row);
 			$data['components'] = $rows;
 			if ($data['modify']) {
-				foreach (['refresh', 'preview', 'update', 'restore'] as $action) {
+				foreach (['refresh', 'preview', 'update', 'restore', 'batch'] as $action) {
 					$data['component_actions'][$action] = $this->url->link(self::ROUTE . '.' . $action, $query);
 				}
 			}
@@ -350,6 +361,51 @@ class Updater extends \Opencart\System\Engine\Controller {
 		$this->componentAction('restore');
 	}
 
+	public function batch(): void {
+		if (!$this->canPost()) return;
+		$post = $this->request->post;
+		$session = &$this->session->data;
+		$state = $session['ocn_batch'] ?? [];
+		$action = $post['action'] ?? '';
+		$anchor = '#ocn-batch';
+		unset($session['ocn_batch_advance']);
+		try {
+			require_once DIR_EXTENSION . 'ocn_updater/system/library/batch.php';
+			$batch = new \OcnUpdater\Batch($this->components());
+			if ($action === 'plan' && !$state && is_array($post['selected'] ?? null)) {
+				$state = $batch->plan($post['selected']);
+				$state['backup_required'] = $this->backupInstalled();
+			} elseif (!$state || ($post['revision'] ?? '') !== $state['revision']) {
+				throw new \RuntimeException('changed');
+			} elseif ($action === 'cancel') {
+				if (($session['ocn_updater_pending']['target'] ?? '') === 'batch') unset($session['ocn_updater_pending']);
+				$state = [];
+				$anchor = '#ocn-components';
+			} elseif ($action === 'start' && $state['status'] === 'planned') {
+				if (($post['confirm'] ?? '') !== '1') throw new \RuntimeException('confirm');
+				if ($state['backup_required'] !== $this->backupInstalled()) throw new \RuntimeException('changed');
+				$revision = $batch->inspect($state);
+				if ($this->protect($revision, fn() => $batch->inspect($state), 'batch')) {
+					$state = $batch->start($state);
+				} else {
+					$anchor = '#ocn-backup-progress';
+				}
+			} elseif ($action === 'step' && is_string($post['step'] ?? null)) {
+				$state = $batch->step($state, $post['step']);
+			} else {
+				throw new \RuntimeException('changed');
+			}
+			$session['ocn_batch'] = $state;
+			$session['ocn_batch_advance'] = ($state['status'] ?? '') === 'running';
+		} catch (\Throwable $e) {
+			$session['ocn_updater_package_notice'] = match ($e->getMessage()) {
+				'confirm' => 'error_confirm', 'point' => 'error_point', default => 'package_error_changed'
+			};
+			$anchor = '#ocn-components';
+		}
+		$this->response->redirect($this->url->link(self::ROUTE, 'user_token=' . $session['user_token']) . $anchor, 303);
+	}
+
 	private function componentAction(string $action): void {
 		if (!$this->canPost()) {
 			return;
@@ -359,7 +415,7 @@ class Updater extends \Opencart\System\Engine\Controller {
 		$batch = $action === 'refresh' && ($this->request->server['HTTP_X_REQUESTED_WITH'] ?? '') === 'XMLHttpRequest';
 		$notice = 'package_error_changed';
 		try {
-			if (!is_string($code) || ($code === '' && ($batch || $action !== 'refresh'))) {
+			if (!is_string($code) || ($code === '' && $action !== 'refresh')) {
 				throw new \RuntimeException('changed');
 			}
 			$service = $this->components();
@@ -377,7 +433,7 @@ class Updater extends \Opencart\System\Engine\Controller {
 				$notice = 'error_confirm';
 			} else {
 				$row = $rows[$code];
-				if (!in_array($code, ['re', 'ocn_updater'], true) && !empty($row['can_' . $action])
+				if (!in_array($code, ['re', 'ocn_backup'], true) && !empty($row['can_' . $action])
 					&& $row['revision'] !== '' && $row['revision'] === ($this->request->post['revision'] ?? null)) {
 					$notice = '';
 					$approved = true;
@@ -451,7 +507,7 @@ class Updater extends \Opencart\System\Engine\Controller {
 		}
 		$this->load->model('setting/cron');
 		$this->model_setting_cron->deleteCronByCode(self::CRON);
-		unset($this->session->data['ocn_updater_schedule_notice']);
+		unset($this->session->data['ocn_updater_schedule_notice'], $this->session->data['ocn_batch'], $this->session->data['ocn_batch_advance']);
 		$this->load->model('setting/event');
 		$this->model_setting_event->deleteEventByCode(self::HEADER);
 		$this->model_setting_event->deleteEventByCode(self::MENU);

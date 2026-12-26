@@ -165,7 +165,7 @@ foreach (['ru-ru', 'en-gb'] as $locale) {
 		$locale === 'ru-ru' ? 'Вы используете это ПО на свой страх и риск.' : 'You use this software at your own risk.'), 'Localized Kit notice');
 	checkUI(str_contains($response->output, 'updater.schedule') && str_contains($response->output, $language->get('package_error_interrupted')), 'Schedule and error log');
 	checkUI(!$db->componentCalls && str_contains($response->output, 'OpenCart 4.1.0.4') && str_contains($response->output, 'id="ocn-component-refresh"'), 'Network checks are opt-in');
-	checkUI(substr_count($response->output, 'data-action="preview"') === 2 && !str_contains($response->output, 'data-action="update"'), 'Preview first, no automatic RE or self update');
+	checkUI(substr_count($response->output, 'data-action="preview"') === 3 && !str_contains($response->output, 'data-action="update"'), 'Preview first, including the updater, excluding RE and Backup');
 	checkUI(str_contains($response->output, '&lt;slider&gt;') && !str_contains($response->output, 'example.invalid'), 'Escaped component and filtered URL');
 	checkUI(str_contains($response->output, 'updater.apply&amp;user_token=') && !str_contains($response->output, '<script>'), 'Local form and escaped fields');
 	$request->post = ['revision' => $load->values['revision']];
@@ -329,6 +329,37 @@ foreach (['ru-ru', 'en-gb'] as $locale) {
 	$controller->restore();
 	checkUI($db->componentCalls === [['update', 'ocn_slider', 'first'], ['restore', 'ocn_slider', 'second']], 'Only confirmed update and restore');
 	checkUI(!isset($session->data['ocn_updater_point']), 'No new point during restore');
+	$db->items['ocn_wall']['state'] = $db->items['ocn_slider']['state'] = 'available';
+	$selected = [];
+	foreach (['ocn_slider','ocn_wall'] as $code) {
+		$selected[$code] = hash('sha256', $code);
+		$db->items[$code]['revision'] = $selected[$code];
+		$db->items[$code]['current'] = '1.0.0';
+		$db->items[$code]['can_update'] = true;
+	}
+	$controller->index();
+	checkUI(substr_count($response->output, 'form="ocn-plan"') === 2, 'Selectable rows');
+	$request->post = ['action'=>'plan', 'selected'=>$selected];
+	$controller->batch();
+	$controller->index();
+	checkUI(str_contains($response->output, 'name="action" value="start"'), 'Review queue');
+	$plan = $session->data['ocn_batch'];
+	$request->post = ['action'=>'start','revision'=>$plan['revision']];
+	$controller->batch();
+	checkUI($session->data['ocn_updater_package_notice'] === 'error_confirm', 'Require batch approval');
+	$request->post['confirm'] = '1';
+	$controller->batch();
+	checkUI($session->data['ocn_updater_pending']['target'] === 'batch' && $session->data['ocn_batch']['status'] === 'planned', 'Shared point');
+	$request->post['point_confirm'] = $session->data['ocn_updater_pending']['nonce'];
+	$controller->batch();
+	$controller->index();
+	checkUI(str_contains($response->output, 'advance.js'), 'Advance after verification');
+	foreach ([1,2] as $n) {
+		$request->post = ['action'=>'step','revision'=>$plan['revision'],'step'=>$session->data['ocn_batch']['token']];
+		$controller->batch();
+		checkUI($session->data['ocn_batch']['done'] === $n, 'One update per request');
+	}
+	checkUI($session->data['ocn_batch']['status'] === 'done', 'End queue');
 	$db->fail = 'listing';
 	$controller->index();
 	checkUI(!str_contains($response->output, 'ocn-component-refresh') && str_contains($response->output, 'updater.rollback'), 'Offline action independent of listing');

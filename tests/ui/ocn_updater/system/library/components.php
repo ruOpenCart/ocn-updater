@@ -10,7 +10,7 @@ class Components {
 	public function install(): void {
 		$this->fixture->componentCalls = [];
 		$this->fixture->items = [];
-		foreach (['ocn_slider', 'ocn_wall', 're', 'ocn_updater'] as $code) {
+		foreach (['ocn_slider', 'ocn_wall', 're', 'ocn_updater', 'ocn_backup'] as $code) {
 			$this->fixture->items[$code] = [
 				'code' => $code, 'name' => '<slider>', 'current' => '1.0.0', 'latest' => '1.0.1',
 				'url' => $code === 'ocn_wall' ? 'https://example.invalid/file' : 'https://github.com/ruOpenCart/ocn-slider/releases/tag/v1.0.1',

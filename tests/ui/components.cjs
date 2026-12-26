@@ -40,7 +40,7 @@ async function test(fail) {
   const event = { preventDefault() {} }
   await Promise.all([submit(event), submit(event)])
   assert.ok(buttons.every(button => !button.disabled))
-  assert.deepEqual(calls, fail ? ['re'] : ['re', 'ocn_slider', 'ocn_wall'])
+  assert.deepEqual(calls, [null])
   if (fail) {
     assert.equal(progress.textContent, 'Busy')
     assert.ok(!reloaded)

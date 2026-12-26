@@ -19,6 +19,8 @@ final class Github {
     ];
     private const MAX_ZIP = 67108864;
     private const MAX_JSON = 2097152;
+    private const CATALOG = 'https://opencart.name/updates/v1.json';
+    private ?array $packages = null;
     private bool $limited = false;
 
     /** @return list<string> */
@@ -26,11 +28,54 @@ final class Github {
         return array_merge(self::MODULES, array_keys(self::SPECIAL));
     }
 
+    public function sources(): array {
+        return [...$this->codes(), 'ocn_backup'];
+    }
+
+    /** One anonymous request, without a list of installed extensions. */
+    public function catalog(): array {
+        if ($this->packages !== null) return $this->packages;
+        try {
+            $data = json_decode($this->request(self::CATALOG), true, 12, JSON_THROW_ON_ERROR);
+        } catch (\Throwable $e) {
+            throw new \RuntimeException('network', 0, $e);
+        }
+        $at = $data['generated_at'] ?? '';
+        $stamp = is_string($at) ? strtotime($at) : false;
+        if (($data['format'] ?? null) !== 1 || !$stamp || gmdate('Y-m-d\TH:i:s\Z', $stamp) !== $at
+            || $stamp > time() + 600 || $stamp < time() - 172800 || !is_array($data['packages'] ?? null)) {
+            throw new \RuntimeException('unverified');
+        }
+        $packages = [];
+        foreach ($this->sources() as $key) {
+            $r = $data['packages'][$key] ?? null;
+            if (is_array($r) && in_array($r['error'] ?? null, ['missing', 'unverified'], true)) {
+                $packages[$key] = ['error'=>$r['error']];
+                continue;
+            }
+            if (!is_string($r['version'] ?? null) || !is_string($r['sha256'] ?? null)
+                || !preg_match('/^[a-f0-9]{64}$/D', $r['sha256'])) throw new \RuntimeException('unverified');
+            $source = $this->coordinates($key, $r['version']);
+            if (($r['url'] ?? '') !== $source['url'] || ($r['asset'] ?? '') !== $source['asset']) {
+                throw new \RuntimeException('unverified');
+            }
+            $packages[$key] = ['version'=>$r['version'], 'url'=>$source['url'], 'asset'=>$source['asset'], 'sha256'=>$r['sha256']];
+        }
+        return $this->packages = $packages;
+    }
+
+    public function latest(string $code): array {
+        $this->repository($code);
+        $release = $this->catalog()[$code];
+        if (isset($release['error'])) throw new \RuntimeException($release['error']);
+        return $release;
+    }
+
     private function repository(string $code): string {
         if (isset(self::SPECIAL[$code])) {
             return self::SPECIAL[$code];
         }
-        if (!in_array($code, self::MODULES, true)) {
+        if ($code !== 'ocn_backup' && !in_array($code, self::MODULES, true)) {
             throw new \RuntimeException('missing');
         }
         return str_replace('_', '-', $code);
@@ -51,7 +96,7 @@ final class Github {
     }
 
     /** @return array{version:string,url:string,asset:string,sha256:string} */
-    public function latest(string $code): array {
+    public function direct(string $code): array {
         $repo = $this->repository($code);
         if ($this->limited) {
             throw new \RuntimeException('rate_limit');
@@ -97,6 +142,11 @@ final class Github {
                 throw new \RuntimeException('unverified');
             }
             try {
+                // A compromised or stale catalog must never authorize an installation.
+                $verified = $this->direct($code);
+                if ($verified['version'] !== $release['version'] || !hash_equals($verified['sha256'], $release['sha256'])) {
+                    throw new \RuntimeException('unverified');
+                }
                 $this->request($source['asset'], $file);
                 if (!fflush($file) || !rewind($file) || fread($file, 4) !== "PK\x03\x04" || !rewind($file)) {
                     throw new \RuntimeException('unverified');
@@ -131,7 +181,7 @@ final class Github {
             $failed = false;
             $options = [
                 CURLOPT_USERAGENT => 'OCN-Updater',
-                CURLOPT_HTTPHEADER => ['Accept: ' . ($file ? 'application/octet-stream' : 'application/vnd.github+json')],
+                CURLOPT_HTTPHEADER => ['Accept: ' . ($file ? 'application/octet-stream' : ($url === self::CATALOG ? 'application/json' : 'application/vnd.github+json'))],
                 CURLOPT_CONNECTTIMEOUT => 5,
                 CURLOPT_TIMEOUT => $file ? 90 : 12,
                 CURLOPT_FOLLOWLOCATION => false,
