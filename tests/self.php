@@ -7,7 +7,8 @@ if (PHP_SAPI !== 'cli' || __DIR__ !== '/tests' || !getenv('OCN_SELF_PASSWORD')) 
 const SHOP = '/tmp/self-shop/';
 const SRC = '/ocn_updater.ocmod/';
 const CODE = 'ocn_updater';
-const ASSET = 'https://github.com/ruOpenCart/ocn-updater/releases/download/v1.0.0/ocn_updater.ocmod.zip';
+define('OcnUpdater\TARGET', json_decode(file_get_contents(SRC . 'install.json'), true)['version']);
+const ASSET = 'https://github.com/ruOpenCart/ocn-updater/releases/download/v' . TARGET . '/ocn_updater.ocmod.zip';
 function verify(bool $ok, string $name): void {
     if (!$ok) throw new \LogicException($name);
 }
@@ -85,7 +86,7 @@ $db = new class {
 };
 $artifacts = getenv('OCN_SELF_ARTIFACTS') === '1';
 $current = json_decode(file_get_contents(SRC . 'install.json'), true);
-$before = $current['version'] = '1.0.0-beta.22';
+$before = $current['version'] = getenv('OCN_SELF_FROM') ?: '1.0.0-beta.22';
 $svc = new Components($db);
 $row = static fn()=>array_column($svc->listing(), null, 'code')[CODE];
 $revision = static fn()=>$row()['revision'];
@@ -133,7 +134,7 @@ if (!$fault) {
         copy('/dist/ocn_updater.ocmod.zip', '/tmp/target.zip');
     } else {
         packFixture(Tree::archive(CODE), $files);
-        $current['version'] = '1.0.0';
+        $current['version'] = TARGET;
         $files['install.json'] = json_encode($current);
         $files['system/new.txt'] = 'new';
         unset($files['system/old.txt']);
@@ -141,7 +142,7 @@ if (!$fault) {
     }
 }
 $sha = hash_file('sha256','/tmp/target.zip');
-$github = ['draft'=>false,'prerelease'=>false,'tag_name'=>'v1.0.0','assets'=>[[
+$github = ['draft'=>false,'prerelease'=>false,'tag_name'=>'v' . TARGET,'assets'=>[[
     'name'=>'ocn_updater.ocmod.zip','state'=>'uploaded','browser_download_url'=>ASSET,
     'digest'=>'sha256:' . $sha,'size'=>filesize('/tmp/target.zip')
 ]]];
@@ -153,7 +154,7 @@ if ($fault) {
 }
 $catalog = ['format'=>1,'generated_at'=>gmdate('Y-m-d\TH:i:s\Z'),
     'packages'=>array_fill_keys((new Github())->sources(), ['error'=>'missing'])];
-$catalog['packages'][CODE] = ['version'=>'1.0.0', 'url'=>'https://github.com/ruOpenCart/ocn-updater/releases/tag/v1.0.0',
+$catalog['packages'][CODE] = ['version'=>TARGET, 'url'=>'https://github.com/ruOpenCart/ocn-updater/releases/tag/v' . TARGET,
     'asset'=>ASSET, 'sha256'=>$sha];
 $catalog['packages']['ocn_backup'] = ['version'=>'1.1.0', 'url'=>'https://github.com/ruOpenCart/ocn-backup/releases/tag/v1.1.0',
     'asset'=>'https://github.com/ruOpenCart/ocn-backup/releases/download/v1.1.0/ocn_backup.ocmod.zip', 'sha256'=>str_repeat('a',64)];
@@ -165,7 +166,7 @@ blocked(fn()=>(new Components($db))->refresh(), 'unverified');
 verify($revision() === $stored, 'keep checks after invalid catalog');
 $backup = array_column($svc->listing(), null, 'code')['ocn_backup'];
 verify($backup['state'] === 'manual' && !$backup['can_preview'] && !$backup['can_update'] && !$backup['can_restore'], 'separate Backup');
-$new = new Package('/tmp/target.zip', CODE, '1.0.0');
+$new = new Package('/tmp/target.zip', CODE, TARGET);
 $old = new Package(Tree::archive(CODE), CODE, $before);
 $bad = clone $new;
 $bad->files['system/library/patch.php'] .= ' ';
@@ -192,7 +193,7 @@ verify($mode() === '0' && $row()['current'] === $before, 'automatic rollback');
 Tree::verify(CODE, $old);
 echo "PASS catalog, Backup isolation, patch, recovery and digest guards, automatic rollback\n";
 $svc->update(CODE, $revision());
-verify($row()['current'] === '1.0.0' && $row()['can_restore'], 'applied');
+verify($row()['current'] === TARGET && $row()['can_restore'], 'applied');
 Tree::verify(CODE, $new);
 $svc->restore(CODE, $revision());
 verify($row()['current'] === $before && !$row()['can_restore'], 'reverted');

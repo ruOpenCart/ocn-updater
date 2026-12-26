@@ -9,6 +9,12 @@ final class Updater {
     private const TO = '4.1.0.4.RE2';
     public const ADMIN_TARGET = '1.1.0';
     private const ARCHIVE = 'system/storage/marketplace/ocn_admin.ocmod.zip';
+    // Files outside admin/, image/ and extension/ are allowed one by one.
+    private const CORE = [
+        'catalog/controller/api/cart.php', 'catalog/controller/checkout/cart.php', 'catalog/controller/common/cart.php',
+        'catalog/controller/mail/order.php', 'catalog/controller/startup/session.php', 'catalog/model/catalog/product.php',
+        'catalog/model/checkout/cart.php', 'catalog/model/checkout/order.php', 'cron.php'
+    ];
     private const RETENTION_JS = 'admin/view/javascript/ocn/retention.js';
     private const RETENTION_EVENTS = [
         ['re_retention_ui', 'Show OCN data retention options', 'admin/view/marketplace/extension/after', 'ocn/retention.ui', 100],
@@ -73,9 +79,8 @@ final class Updater {
             $name === 'system/library/re_scheduler.php' => [DIR_SYSTEM, 'library/re_scheduler.php'],
             $name === 'system/library/re_index.php' => [DIR_SYSTEM, 'library/re_index.php'],
             $name === 'system/library/session/re_db.php' => [DIR_SYSTEM, 'library/session/re_db.php'],
-            $name === 'catalog/controller/startup/session.php' => [DIR_OPENCART, $name],
-            $name === 'cron.php' => [DIR_OPENCART, 'cron.php'],
-            $name === 'catalog/model/catalog/product.php' => [DIR_OPENCART, $name],
+            in_array($name, self::CORE, true) => [DIR_OPENCART, $name],
+            $name === 'system/library/cart/cart.php' => [DIR_SYSTEM, 'library/cart/cart.php'],
             $name === 'system/ocn-integrity.json' => [DIR_SYSTEM, 'ocn-integrity.json'],
             $name === 'system/startup.php' => [DIR_SYSTEM, 'startup.php'],
             default => throw new \RuntimeException('Unknown destination')
