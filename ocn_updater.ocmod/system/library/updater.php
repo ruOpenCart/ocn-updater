@@ -7,7 +7,7 @@ namespace OcnUpdater;
 final class Updater {
     private const FROM = '4.1.0.4.RE1';
     private const TO = '4.1.0.4.RE2';
-    public const ADMIN_TARGET = '1.1.0-beta.8';
+    public const ADMIN_TARGET = '1.1.0-beta.9';
     private const ARCHIVE = 'system/storage/marketplace/ocn_admin.ocmod.zip';
     private const RETENTION_JS = 'admin/view/javascript/ocn/retention.js';
     private const RETENTION_EVENTS = [
@@ -76,6 +76,7 @@ final class Updater {
             $name === 'catalog/controller/startup/session.php' => [DIR_OPENCART, $name],
             $name === 'cron.php' => [DIR_OPENCART, 'cron.php'],
             $name === 'catalog/model/catalog/product.php' => [DIR_OPENCART, $name],
+            $name === 'system/ocn-integrity.json' => [DIR_SYSTEM, 'ocn-integrity.json'],
             $name === 'system/startup.php' => [DIR_SYSTEM, 'startup.php'],
             default => throw new \RuntimeException('Unknown destination')
         };

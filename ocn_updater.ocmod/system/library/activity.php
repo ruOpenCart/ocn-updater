@@ -89,10 +89,31 @@ final class Activity {
         } finally {
             try {
                 $this->db->query("UPDATE {$this->log} SET issue='$issue' WHERE id=$id");
+                if ($issue !== '' && $action !== 'preview') {
+                    $this->notify($action === 'auto' ? 'check' : 'error');
+                } elseif ($action === 'auto' && $this->available() > 0) {
+                    $this->notify('available');
+                }
             } catch (\Throwable) {
                 // Do not report a committed migration as failed if the audit connection was lost.
             }
         }
+    }
+
+    /** Publish only fixed messages. Never forward provider responses to the global feed. */
+    private function notify(string $type): void {
+        $prefix = DB_PREFIX;
+        $lang = $this->db->query("SELECT value FROM `{$prefix}setting` WHERE store_id=0 AND `key`='config_language_admin' LIMIT 1")->row['value'] ?? '';
+        $ru = str_starts_with($lang, 'ru');
+        $message = match ($type) {
+            'check' => $ru ? 'Не удалось проверить обновления. Откройте журнал центра обновлений.' : 'Update check failed. Review the update center log.',
+            'available' => $ru ? 'Доступны обновления. Проверьте совместимость в центре обновлений.' : 'Updates available. Check compatibility in the update center.',
+            default => $ru ? 'Операция не завершена. Проверьте журнал центра обновлений перед повтором.' : 'Operation failed. Review the update center log before retrying.'
+        };
+        $text = $this->db->escape($message);
+        $table = "`{$prefix}notification`";
+        $this->db->query("INSERT INTO $table (title,text,status,date_added) SELECT 'OCN Updater','$text',0,NOW() FROM DUAL
+            WHERE NOT EXISTS (SELECT 1 FROM $table WHERE status=0 AND title='OCN Updater' AND text='$text')");
     }
 
     public function available(): int {
