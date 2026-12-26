@@ -64,6 +64,28 @@ final class Package {
         if (!$ok) throw new \RuntimeException('unverified');
     }
 
+    /** Both sides must understand the same pending snapshot and the same recovery entry points. */
+    public static function selfTransition(self $old, self $new, bool $ownsBridge): void {
+        foreach ([$old,$new] as $pkg) {
+            if (($pkg->meta['code'] ?? '') !== 'ocn_updater' || ($pkg->meta['ocn_self_update'] ?? null) !== 1
+                || ($pkg->meta['ocn_schema'] ?? null) !== ['format'=>1, 'from'=>[], 'tables'=>[]]) {
+                throw new \RuntimeException('incompatible');
+            }
+            foreach (['admin/controller/event/header.php', 'catalog/controller/cron/updater.php',
+                'system/library/kit/notice.php', 'system/library/kit/kit.json',
+                'system/library/activity.php', 'system/library/components.php', 'system/library/github.php',
+                'system/library/package.php', 'system/library/schema.php', 'system/library/tree.php',
+                'system/library/patch.php', 'system/library/re_index.php', 'system/library/recover.php'] as $file) {
+                self::verify(trim($pkg->files[$file] ?? '') !== '');
+            }
+        }
+        if (!Schema::selfVersion($old->meta['version'], $new->meta['version'])) throw new \RuntimeException('incompatible');
+        // An applied RE1 bridge owns the rollback journal until its patch is rolled back.
+        if ($ownsBridge && $old->files['system/library/patch.php'] !== $new->files['system/library/patch.php']) {
+            throw new \RuntimeException('conflict');
+        }
+    }
+
     private function read(\ZipArchive $zip, string $code): void {
         self::verify($zip->numFiles > 0 && $zip->numFiles <= 4096);
         $total = 0;

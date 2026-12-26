@@ -35,7 +35,22 @@ final class Tree {
         return $data !== null && hash('sha256', $data) === $sha;
     }
 
-    private static function write(string $path, ?string $src, ?string $dst): void {
+    private static function scratch(string $path, string $id): string {
+        return dirname($path) . '/.ocn-' . ($id === '' ? bin2hex(random_bytes(12)) : hash('sha256', $id . basename($path))) . '.tmp';
+    }
+
+    /** Only a partial write from this exact operation can be discarded after a worker exit. */
+    private static function interrupted(string $path, string $id, ?string $src, ?string $dst): void {
+        $tmp = self::scratch($path, $id);
+        if (is_link($tmp)) throw new Failure('conflict');
+        if (!file_exists($tmp)) return;
+        if (!is_file($tmp) || filesize($tmp) > max(strlen($src ?? ''), strlen($dst ?? ''))) throw new Failure('conflict');
+        $bytes = file_get_contents($tmp);
+        if ($bytes === false || !(($src !== null && str_starts_with($src, $bytes)) ||
+            ($dst !== null && str_starts_with($dst, $bytes))) || !unlink($tmp)) throw new Failure('conflict');
+    }
+
+    private static function write(string $path, ?string $src, ?string $dst, string $id = ''): void {
         clearstatcache(true, $path);
         if (is_link($path)) throw new Failure('conflict');
         if (file_exists($path)) {
@@ -53,7 +68,7 @@ final class Tree {
             while (dirname($dir) !== DIR_EXTENSION && !is_file($dir . '/install.json') && !is_link($dir) && @rmdir($dir)) $dir = dirname($dir);
         } else {
             if (!is_dir($dir) && !mkdir($dir, 0755, true)) throw new Failure('failed');
-            $tmp = $dir . '/.ocn-' . bin2hex(random_bytes(12)) . '.tmp';
+            $tmp = self::scratch($path, $id);
             $handle = fopen($tmp, 'xb');
             if (!$handle) throw new Failure('failed');
             try {
@@ -81,11 +96,29 @@ final class Tree {
     public static function apply(array $j, Package $old, Package $new, bool $back): void {
         $code = $j['code'];
         [$src, $dst] = $back ? [$new, $old] : [$old, $new];
-        self::verify($code, $src, $dst);
-        foreach ($src->files + $dst->files as $name => $_) {
-            self::write(DIR_EXTENSION . "$code/$name", $src->files[$name] ?? null, $dst->files[$name] ?? null);
+        $id = $code === 'ocn_updater' ? $j['write_id'] : '';
+        $before = base64_decode($j[$back ? 'after' : 'before']);
+        $after = base64_decode($j[$back ? 'before' : 'after']);
+        $names = $src->files + $dst->files;
+        if ($id !== '') {
+            // Publish new dependencies first and retire old files only after replacing callers.
+            $names = array_diff_key($dst->files, $src->files) + $dst->files + $src->files;
+            foreach ($names as $name => $_) {
+                $path = DIR_EXTENSION . "$code/$name";
+                $dir = DIR_EXTENSION . $code;
+                foreach (explode('/', $name) as $part) {
+                    if (is_link($dir)) throw new Failure('conflict');
+                    $dir .= '/' . $part;
+                }
+                self::interrupted($path, $id, $src->files[$name] ?? null, $dst->files[$name] ?? null);
+            }
+            self::interrupted(self::archive($code), $id, $before, $after);
         }
-        self::write(self::archive($code), base64_decode($j[$back ? 'after' : 'before']), base64_decode($j[$back ? 'before' : 'after']));
+        self::verify($code, $src, $dst);
+        foreach ($names as $name => $_) {
+            self::write(DIR_EXTENSION . "$code/$name", $src->files[$name] ?? null, $dst->files[$name] ?? null, $id);
+        }
+        self::write(self::archive($code), $before, $after, $id);
         self::verify($code, $dst);
     }
 }

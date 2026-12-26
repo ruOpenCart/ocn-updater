@@ -29,9 +29,24 @@ final class Schema {
         self::check(count($record) === count($keys) && !array_diff(array_keys($record), $keys));
     }
 
+    /** The first build with a reversible updater journal is beta.22. */
+    public static function selfVersion(string $from, string $to): bool {
+        return preg_match('/^1\.\d+\.\d+(?:-(?:alpha|beta|rc)\.[1-9]\d*)?$/D', $from)
+            && preg_match('/^1\.\d+\.\d+$/D', $to)
+            && version_compare($from, '1.0.0-beta.22', '>=')
+            && version_compare($from, $to, '<');
+    }
+
     public static function rules(string $code, string $from, array $meta): array {
+        if ($code === 'ocn_updater') {
+            // Replacing the code that owns the pending journal must not migrate the journal itself.
+            self::check(($meta['code'] ?? '') === $code && ($meta['ocn_self_update'] ?? null) === 1
+                && self::selfVersion($from, $meta['version'] ?? '')
+                && ($meta['ocn_schema'] ?? null) === ['format'=>1, 'from'=>[], 'tables'=>[]]);
+            return [];
+        }
         self::check($code === $meta['code'] && preg_match('/^ocn_[a-z0-9_]+$/D', $code)
-            && !in_array($code, ['ocn_updater','ocn_kit'], true));
+            && $code !== 'ocn_kit');
         if (!array_key_exists('ocn_schema', $meta)) {
             // The original RE1 packages predate the schema contract.
             self::check(($code === 'ocn_language_russian' && $meta['version'] === '4.1.0.4.RE11' && $from === '4.1.0.4.RE10')

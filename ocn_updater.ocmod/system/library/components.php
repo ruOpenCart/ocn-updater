@@ -46,7 +46,7 @@ final class Components {
         }
         $rows = $this->query("SELECT code,name,version,extension_install_id FROM {$this->p}extension_install WHERE status=1 ORDER BY name")->rows;
         foreach ($rows as $r) {
-            if (in_array($r['code'], $this->github->codes(), true) && $r['code'] !== 're') {
+            if (in_array($r['code'], $this->github->sources(), true) && $r['code'] !== 're') {
                 $all[$r['code']] = $r;
             }
         }
@@ -67,7 +67,8 @@ final class Components {
             $cmp = version_compare($current, $latest);
         }
         if ($cmp >= 0) return $cmp ? 'newer' : 'current';
-        if (in_array($code, ['re','ocn_updater'], true)) return 'manual';
+        if (in_array($code, ['re','ocn_backup'], true)) return 'manual';
+        if ($code === 'ocn_updater' && !Schema::selfVersion($current, $latest)) return 'manual';
         return !empty($r['sha256']) ? 'available' : 'unverified';
     }
 
@@ -106,7 +107,7 @@ final class Components {
                 'revision'=>hash('sha256', serialize([$item, $cache, $b])),
                 'migration'=>$migration, 'can_preview'=>!$pending && $state === 'available',
                 'can_update'=>!$pending && (bool)$preview,
-                'can_restore'=>($recovery || (!$pending && $b)) && !in_array($code, ['re','ocn_updater'], true)
+                'can_restore'=>($recovery || (!$pending && $b)) && !in_array($code, ['re','ocn_backup'], true)
             ];
         }
         return $rows;
@@ -130,6 +131,8 @@ final class Components {
     public function refresh(string $code = '', bool $automatic = false): void {
         $items = $this->installed();
         if ($code !== '' && !isset($items[$code])) throw new Failure('changed');
+        // A failed catalogue request must not discard the last successful checks.
+        $this->github->catalog();
         $activity = new Activity($this->db);
         $cache = array_column($this->query("SELECT code,report FROM {$this->p}ocn_releases")->rows, 'report', 'code');
         $firstError = '';
@@ -166,7 +169,9 @@ final class Components {
     private function snapshot(string $code, string $slot): array {
         $r = $this->query("SELECT * FROM {$this->p}ocn_snapshots WHERE code='$code' AND slot='$slot'")->row;
         if (!$r || hash('sha256', $r['payload']) !== $r['checksum']) throw new Failure('backup');
-        return json_decode($r['payload'], true, 16, JSON_THROW_ON_ERROR);
+        $snapshot = json_decode($r['payload'], true, 16, JSON_THROW_ON_ERROR);
+        if (($snapshot['code'] ?? '') !== $code) throw new Failure('backup');
+        return $snapshot;
     }
 
     private function save(string $slot, array $j): void {
@@ -211,6 +216,10 @@ final class Components {
             $pkg = new Package($temp, $code, $r['version']);
             $new = array_replace($current, array_intersect_key($pkg->meta, array_flip(['name','description','version','author','link'])));
             $j = ['code'=>$code,'old'=>$current,'new'=>$new,'sha'=>$r['sha256'],'before'=>base64_encode($bytes)];
+            if ($code === 'ocn_updater') {
+                $j['old_sha'] = hash('sha256', $bytes);
+                $j['write_id'] = bin2hex(random_bytes(16));
+            }
             $j['report'] = $cache['report'];
             $bytes = file_get_contents($temp);
         }
@@ -223,6 +232,10 @@ final class Components {
         $pairs = [];
         foreach (['before'=>'old','after'=>'new'] as $k=>$key) {
             $data = base64_decode($j[$k], true);
+            if ($j['code'] === 'ocn_updater' &&
+                (!$data || !hash_equals($j[$k === 'before' ? 'old_sha' : 'sha'] ?? '', hash('sha256', $data)))) {
+                throw new Failure('backup');
+            }
             if (!$data || file_put_contents($temp, $data) !== strlen($data)) throw new Failure('backup');
             $pairs[] = new Package($temp, $j['code'], $j[$key]['version']);
         }
@@ -334,6 +347,10 @@ final class Components {
             $pending = $row['state'] === 'recovery';
             $j = $pending ? $this->snapshot($code, 'pending') : $this->prepare($code, $undo, $temp, $revision);
             [$old,$new] = $this->unpack($j, $temp);
+            if ($code === 'ocn_updater') {
+                Package::selfTransition($old, $new, $phase === 'applied');
+                if (($j['schema'] ?? []) !== [] || !preg_match('/^[a-f0-9]{32}$/D', $j['write_id'] ?? '')) throw new Failure('backup');
+            }
             if (!$pending) {
                 if (ini_get('opcache.enable') && !ini_get('opcache.validate_timestamps') && !function_exists('opcache_invalidate')) throw new Failure('incompatible');
                 $tables = $this->query("SELECT ENGINE FROM information_schema.tables WHERE table_schema=DATABASE() AND
