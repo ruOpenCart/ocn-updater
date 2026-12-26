@@ -3,6 +3,8 @@
 declare(strict_types=1);
 if (PHP_SAPI !== 'cli' || getenv('OCN_NOTICE_TEST') !== '1') exit(2);
 require 'config.php';
+// Bind the library to a private namespace before loading any of its classes.
+define('OcnUpdater\\DB_PREFIX', 'test_');
 require DIR_EXTENSION . 'ocn_updater/system/library/activity.php';
 mysqli_report(MYSQLI_REPORT_ERROR | MYSQLI_REPORT_STRICT);
 $connection = new mysqli(DB_HOSTNAME, DB_USERNAME, DB_PASSWORD, DB_DATABASE, (int)DB_PORT);
@@ -10,8 +12,10 @@ $connection->set_charset('utf8mb4');
 $db = new class($connection) {
     public function __construct(private mysqli $db) {}
     public function query(string $sql): object {
-        $sql = str_replace(DB_PREFIX . 'ocn_update_log', 'test_ocn_update_log', $sql);
-        $sql = str_replace(['`'.DB_PREFIX.'setting`','`'.DB_PREFIX.'notification`','`'.DB_PREFIX.'ocn_update_log`'], ['`test_setting`','`test_notification`','`test_ocn_update_log`'], $sql);
+        if (preg_match('/^(INSERT INTO|UPDATE|DELETE FROM) /', $sql) &&
+            !preg_match('/^(INSERT INTO|UPDATE|DELETE FROM) `?test_(notification|setting|ocn_update_log)`? /', $sql)) {
+            throw new RuntimeException('Non-fixture write refused');
+        }
         if (str_starts_with($sql, 'INSERT INTO `test_notification`')) {
             // MySQL cannot read the same temporary table twice in one query.
             $this->db->query('DROP TEMPORARY TABLE IF EXISTS test_previous');
@@ -24,7 +28,7 @@ $db = new class($connection) {
     }
     public function escape(string $value): string { return $this->db->real_escape_string($value); }
 };
-$p = 'test_';
+$p = OcnUpdater\DB_PREFIX;
 foreach (['setting','notification','ocn_update_log'] as $table) {
     $connection->query("CREATE TEMPORARY TABLE {$p}$table LIKE " . DB_PREFIX . $table);
 }
