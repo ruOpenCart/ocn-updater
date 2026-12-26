@@ -7,7 +7,7 @@ namespace OcnUpdater;
 final class Updater {
     private const FROM = '4.1.0.4.RE1';
     private const TO = '4.1.0.4.RE2';
-    public const ADMIN_TARGET = '1.1.0-beta.9';
+    public const ADMIN_TARGET = '1.1.0';
     private const ARCHIVE = 'system/storage/marketplace/ocn_admin.ocmod.zip';
     private const RETENTION_JS = 'admin/view/javascript/ocn/retention.js';
     private const RETENTION_EVENTS = [

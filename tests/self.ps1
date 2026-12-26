@@ -1,6 +1,6 @@
 #Requires -Version 7.4
 param([ValidateSet('8.1.34','8.6.1')][string]$Php='8.1.34',
-      [ValidateSet('mariadb:11.4','mysql:8.4.13')][string]$Db='mariadb:11.4')
+      [ValidateSet('mariadb:11.4','mysql:8.4.13')][string]$Db='mariadb:11.4', [switch]$Artifacts)
 $ErrorActionPreference='Stop'
 $PSNativeCommandUseErrorActionPreference=$true
 $project='ocn-self-'+[guid]::NewGuid().ToString('N').Substring(0,12)
@@ -10,7 +10,11 @@ $env:OCN_SELF_DB=$Db
 $env:OCN_SELF_PASSWORD=[guid]::NewGuid().ToString('N')
 try {
     docker @dc up --wait -d db
-    docker @dc run --rm --no-deps tester
+    if ($Artifacts) {
+        docker @dc run --rm --no-deps -e OCN_SELF_ARTIFACTS=1 -v "${PSScriptRoot}/../dist:/dist:ro" tester
+    } else {
+        docker @dc run --rm --no-deps tester
+    }
     docker @dc run --rm --no-deps tester php /tests/components.php
     docker @dc run --rm --no-deps tester php /tests/package.php
 } finally {

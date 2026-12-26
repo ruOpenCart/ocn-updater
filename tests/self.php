@@ -83,6 +83,7 @@ $db = new class {
     }
     public function escape(string $s): string { return $this->db->escape($s); }
 };
+$artifacts = getenv('OCN_SELF_ARTIFACTS') === '1';
 $current = json_decode(file_get_contents(SRC . 'install.json'), true);
 $before = $current['version'] = '1.0.0-beta.22';
 $svc = new Components($db);
@@ -105,11 +106,16 @@ if (!$fault) {
     $db->query("INSERT INTO qa_ocn_updater VALUES(1,'applied')");
     $svc->install();
     (new Activity($db))->install();
-    $files = ['system/library/patch.php'=>'<?php return [];', 'system/library/re_index.php'=>'<?php return true;', 'system/old.txt'=>'old'];
-    foreach (new \RecursiveIteratorIterator(new \RecursiveDirectoryIterator(SRC, \FilesystemIterator::SKIP_DOTS)) as $f) {
-        $files[substr($f->getPathname(), strlen(SRC))] = file_get_contents($f->getPathname());
+    if ($artifacts) {
+        $sourceZip = "/dist/$before/ocn_updater.ocmod.zip";
+        $files = (new Package($sourceZip, CODE, $before))->files;
+    } else {
+        $files = ['system/library/patch.php'=>'<?php return [];', 'system/library/re_index.php'=>'<?php return true;', 'system/old.txt'=>'old'];
+        foreach (new \RecursiveIteratorIterator(new \RecursiveDirectoryIterator(SRC, \FilesystemIterator::SKIP_DOTS)) as $f) {
+            $files[substr($f->getPathname(), strlen(SRC))] = file_get_contents($f->getPathname());
+        }
+        $files['install.json'] = json_encode($current);
     }
-    $files['install.json'] = json_encode($current);
     $paths = [];
     foreach ($files as $name=>$bytes) {
         $path = CODE . '/' . $name;
@@ -122,12 +128,17 @@ if (!$fault) {
         }
     }
     foreach (array_keys($paths) as $path) $db->query("INSERT INTO qa_extension_path VALUES(NULL,1,'$path')");
-    packFixture(Tree::archive(CODE), $files);
-    $current['version'] = '1.0.0';
-    $files['install.json'] = json_encode($current);
-    $files['system/new.txt'] = 'new';
-    unset($files['system/old.txt']);
-    packFixture('/tmp/target.zip', $files);
+    if ($artifacts) {
+        copy($sourceZip, Tree::archive(CODE));
+        copy('/dist/ocn_updater.ocmod.zip', '/tmp/target.zip');
+    } else {
+        packFixture(Tree::archive(CODE), $files);
+        $current['version'] = '1.0.0';
+        $files['install.json'] = json_encode($current);
+        $files['system/new.txt'] = 'new';
+        unset($files['system/old.txt']);
+        packFixture('/tmp/target.zip', $files);
+    }
 }
 $sha = hash_file('sha256','/tmp/target.zip');
 $github = ['draft'=>false,'prerelease'=>false,'tag_name'=>'v1.0.0','assets'=>[[
@@ -167,6 +178,11 @@ blocked(fn()=>Package::selfTransition($old, $bad, true), 'incompatible');
 $github['assets'][0]['digest'] = 'sha256:' . str_repeat('f',64);
 blocked(fn()=>$svc->preview(CODE, $revision()), 'unverified');
 $github['assets'][0]['digest'] = 'sha256:' . $sha;
+if ($artifacts && !$fault) {
+    blocked(fn()=>$svc->preview(CODE, $revision()), 'conflict');
+    echo "PASS changed RE patch blocked with active rollback point\n";
+    $db->query("UPDATE qa_ocn_updater SET phase='fresh'");
+}
 verify($row()['can_preview'] && !$row()['can_update'], 'preview required');
 $svc->preview(CODE, $revision());
 verify($row()['can_update'], 'preview');
@@ -186,7 +202,7 @@ passthru('php /tests/self.php --fault', $status);
 verify($status === 73 && $row()['state'] === 'recovery' && $mode() === '1', 'interrupted');
 $pending = json_decode($db->query("SELECT payload FROM qa_ocn_snapshots WHERE slot='pending'")->row['payload'], true);
 $leftover = DIR_EXTENSION . CODE . '/.ocn-' . hash('sha256', $pending['write_id'] . 'install.json') . '.tmp';
-file_put_contents($leftover, '{"');
+file_put_contents($leftover, substr($new->files['install.json'], 0, 16));
 $cli = 'php /ocn_updater.ocmod/system/library/recover.php --tested-backup-and-confirm-recovery';
 passthru($cli, $status);
 verify($status === 0 && !file_exists($leftover) && $row()['current'] === $before && $mode() === '0', 'recovery');

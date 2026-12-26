@@ -281,6 +281,14 @@ final class Components {
             if ($write) $this->query("UPDATE {$this->p}modification SET xml=" . $this->quote($dst->xml) .
                 ",version=" . $this->quote($dst->meta['version']) . " WHERE extension_install_id=$id");
         }
+        // Admin registers this event on the first settings visit after a file-only update.
+        $sidebar = 'admin/controller/event/sidebar.php';
+        if ($back && $code === 'ocn_admin' && isset($src->files[$sidebar]) && !isset($dst->files[$sidebar])) {
+            if (!$this->query("SELECT 1 FROM information_schema.tables WHERE table_schema=DATABASE()
+                AND table_name='{$this->p}event' AND ENGINE='InnoDB'")->rows) throw new Failure('incompatible');
+            if ($write) $this->query("DELETE FROM {$this->p}event WHERE BINARY code='ocn_admin_sidebar'
+                AND BINARY `trigger`='admin/view/common/column_left/before' AND BINARY action='extension/ocn_admin/event/sidebar'");
+        }
         if (!$write) return;
         $remove = array_diff_key($paths, $to);
         if ($remove) $this->query("DELETE FROM {$this->p}extension_path WHERE extension_install_id=$id AND extension_path_id IN (" .
