@@ -10,7 +10,9 @@ final class Github {
         'ocn_yml', 'ocn_cdek', 'ocn_pochta', 'ocn_security', 'ocn_exchange', 'ocn_admin',
         'ocn_wall', 'ocn_popular', 'ocn_slider', 'ocn_benefits', 'ocn_collections',
         'ocn_footer', 'ocn_menu_builder', 'ocn_feedback', 'ocn_quick_order', 'ocn_search',
-        'ocn_promotions', 'ocn_filters', 'ocn_restock', 'ocn_updater'
+        'ocn_promotions', 'ocn_filters', 'ocn_restock', 'ocn_updater',
+        'ocn_bundles', 'ocn_gifts', 'ocn_price_drop', 'ocn_recent', 'ocn_related',
+        'ocn_callback', 'ocn_contacts', 'ocn_stories', 'ocn_timer'
     ];
     private const SPECIAL = [
         'ocn_theme_ai_simple' => 'theme-ai-simple',
