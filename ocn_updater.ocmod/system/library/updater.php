@@ -12,6 +12,7 @@ final class Updater {
     // Files outside admin/, image/ and extension/ are allowed one by one.
     private const CORE = [
         'catalog/controller/api/cart.php', 'catalog/controller/api/order.php', 'catalog/controller/checkout/cart.php',
+        'catalog/controller/checkout/shipping_method.php',
         'catalog/controller/checkout/confirm.php', 'catalog/controller/common/cart.php', 'catalog/controller/cron/subscription.php',
         'catalog/controller/mail/order.php', 'catalog/controller/startup/session.php', 'catalog/model/catalog/product.php',
         'catalog/model/checkout/cart.php', 'catalog/model/checkout/order.php', 'cron.php'

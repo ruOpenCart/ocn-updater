@@ -13,6 +13,7 @@ return [
     'admin/view/template/sale/returns_form.twig',
     'catalog/controller/api/cart.php',
     'catalog/controller/api/order.php',
+    'catalog/controller/checkout/shipping_method.php',
     'catalog/controller/checkout/cart.php',
     'catalog/controller/checkout/confirm.php',
     'catalog/controller/common/cart.php',
