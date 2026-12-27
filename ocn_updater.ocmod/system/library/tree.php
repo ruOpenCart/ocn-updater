@@ -93,6 +93,14 @@ final class Tree {
         if (str_ends_with($path, '.php') && function_exists('opcache_invalidate')) opcache_invalidate($path, true);
     }
 
+    /** The only cache entry targeted by the XML accepted in Package::modification. */
+    public static function loader(string $src, string $dst, string $id): void {
+        $path = DIR_EXTENSION . 'ocmod/system/engine/loader.php';
+        self::interrupted($path, $id, $src, $dst);
+        self::write($path, $src, $dst, $id);
+        if (function_exists('opcache_invalidate')) opcache_invalidate($path, true);
+    }
+
     public static function apply(array $j, Package $old, Package $new, bool $back): void {
         $code = $j['code'];
         [$src, $dst] = $back ? [$new, $old] : [$old, $new];

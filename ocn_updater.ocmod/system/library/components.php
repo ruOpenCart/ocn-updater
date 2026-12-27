@@ -6,6 +6,7 @@ namespace OcnUpdater;
 require_once __DIR__ . '/github.php';
 require_once __DIR__ . '/package.php';
 require_once __DIR__ . '/tree.php';
+require_once __DIR__ . '/ocmod.php';
 require_once __DIR__ . '/schema.php';
 require_once __DIR__ . '/activity.php';
 
@@ -204,6 +205,7 @@ final class Components {
         $bytes = file_get_contents($archive);
         if ($undo) {
             $j = $this->snapshot($code, 'last');
+            unset($j['maintenance']);
             if ($j['new'] != $current || hash('sha256', $bytes) !== $j['sha']) throw new Failure('changed');
         } else {
             $cache = $this->query("SELECT * FROM {$this->p}ocn_releases WHERE code='$code'")->row;
@@ -271,13 +273,12 @@ final class Components {
             $editor = "admin/controller/{$ext['type']}/{$ext['code']}.php";
             if (isset($src->files[$editor]) && !isset($dst->files[$editor])) throw new Failure('incompatible');
         }
-        $mods = $this->query("SELECT version,xml,status FROM {$this->p}modification WHERE extension_install_id=$id FOR UPDATE")->rows;
+        $mods = $this->query("SELECT modification_id,code,version,xml,status FROM {$this->p}modification WHERE extension_install_id=$id FOR UPDATE")->rows;
         if (count($mods) !== (int)($src->xml !== '') || (bool)$src->xml !== (bool)$dst->xml) throw new Failure('conflict');
         if ($mods) {
             $mod = $mods[0];
             if ($mod['xml'] !== $src->xml || $mod['version'] !== $src->meta['version']) throw new Failure('conflict');
-            $body = static fn($xml) => preg_replace('~<version>[^<]*</version>~', '', $xml);
-            if ($mod['status'] && $body($src->xml) !== $body($dst->xml)) throw new Failure('incompatible');
+            Ocmod::verify($this->db, $j, $mod, $old, $new);
             if ($write) $this->query("UPDATE {$this->p}modification SET xml=" . $this->quote($dst->xml) .
                 ",version=" . $this->quote($dst->meta['version']) . " WHERE extension_install_id=$id");
         }
@@ -315,6 +316,7 @@ final class Components {
         try {
             $this->sync($j, $old, $new, !$cancel);
             Tree::apply($j, $old, $new, $cancel || $j['undo']);
+            Ocmod::apply($j, $old, $new, $cancel || $j['undo']);
             $this->maintenance($j['maintenance']);
             $this->query("DELETE FROM {$this->p}ocn_snapshots WHERE code='$code' AND slot='pending'");
             if (!$cancel) {
@@ -347,7 +349,8 @@ final class Components {
             $row = array_column($this->listing(), null, 'code')[$code] ?? [];
             $action = $preview ? 'can_preview' : ($undo ? 'can_restore' : 'can_update');
             if (empty($row[$action]) || !hash_equals($row['revision'], $revision)) throw new Failure('changed');
-            $phase = $this->query("SELECT phase FROM {$this->p}ocn_updater WHERE id=1")->row['phase'] ?? '';
+            $phase = $this->query("SELECT phase FROM {$this->p}ocn_updater WHERE id IN (1,2)
+                AND phase IN ('applying','undoing','applied') ORDER BY (phase='applied') ASC LIMIT 1")->row['phase'] ?? '';
             if (in_array($phase, ['applying','undoing'], true)) throw new Failure('busy');
             if ($phase === 'applied' && $code === 'ocn_admin') throw new Failure('conflict');
             $temp = tempnam(sys_get_temp_dir(), 'ocn');
@@ -369,10 +372,10 @@ final class Components {
                 $schema = new Schema($this->db);
                 if (!$undo) {
                     $j['schema'] = $schema->plan($code, $j['old']['version'], $new->meta);
-                    $hash = hash('sha256', serialize([$j['schema'], $j['old'], hash('sha256', $j['before']), $j['sha']]));
+                    $this->sync($j, $old, $new, false);
+                    $hash = hash('sha256', serialize([$j['schema'], $j['old'], hash('sha256', $j['before']), $j['sha'], $j['ocmod'] ?? null]));
                     $report = json_decode($j['report'], true, 8, JSON_THROW_ON_ERROR);
                     if ($preview) {
-                        $this->sync($j, $old, $new, false);
                         $report['preview'] = ['hash'=>$hash,'from'=>$j['old']['version'],
                             'ru'=>Schema::describe($j['schema'], true, false), 'en'=>Schema::describe($j['schema'], false, false)];
                         $json = json_encode($report, JSON_UNESCAPED_UNICODE | JSON_THROW_ON_ERROR);
