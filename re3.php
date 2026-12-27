@@ -14,6 +14,7 @@ final class Re3Bridge {
         $base = new PharData(realpath($archive));
         $manifest = 'system/ocn-integrity.json';
         $start = 'system/startup.php';
+        $scheduler = 'system/library/re_scheduler.php';
         $css = 'catalog/view/stylesheet/stylesheet.css';
         $previous = $base["upload/$manifest"]->getContent();
         $old = json_decode($previous, true, 16, JSON_THROW_ON_ERROR);
@@ -34,13 +35,14 @@ final class Re3Bridge {
                 $reduced = json_encode($data, JSON_UNESCAPED_SLASHES|JSON_UNESCAPED_UNICODE|JSON_THROW_ON_ERROR) . "\n";
                 $expected = $data;
                 $expected['version'] = '4.1.0.4.RE3';
+                $expected['files'][$scheduler] = hash_file('sha256', "$target/$scheduler");
                 $expected['files'][$start] = hash_file('sha256', "$target/$start");
             } elseif ($data !== $expected) {
                 throw new RuntimeException('RE3 core or Admin changed outside the reviewed migration');
             }
         }
         $files = [];
-        foreach ([$css,$start] as $name) {
+        foreach ([$css,$scheduler,$start] as $name) {
             $before = $base["upload/$name"]->getContent();
             $after = file_get_contents("$target/$name");
             if (!$after || $before === $after) throw new RuntimeException("Expected change: $name");

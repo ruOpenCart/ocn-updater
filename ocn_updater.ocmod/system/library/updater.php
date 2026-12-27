@@ -94,7 +94,10 @@ final class Updater {
             $valid = in_array($hash,$bridge['manifests'],true);
             $updated = str_replace(['"version":"'.self::RE2.'"','"system/startup.php":"'.$start['from'].'"'],
                 ['"version":"'.self::RE3.'"','"system/startup.php":"'.$start['to'].'"'],$data,$changes);
-            $valid = $valid && $changes === 2;
+            $scheduler = $this->patch['system/library/re_scheduler.php'];
+            $updated = str_replace('"system/library/re_scheduler.php":"'.$scheduler['from'].'"',
+                '"system/library/re_scheduler.php":"'.$scheduler['to'].'"',$updated,$replaced);
+            $valid = $valid && $changes === 2 && $replaced === 1;
         }
         $this->patch[self::INVENTORY] = ['from'=>$valid ? $hash : '', 'to'=>$valid ? hash('sha256',$updated) : '',
             'data'=>base64_encode($updated)];
