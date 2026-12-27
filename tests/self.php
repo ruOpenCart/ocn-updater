@@ -180,6 +180,12 @@ $github['assets'][0]['digest'] = 'sha256:' . str_repeat('f',64);
 blocked(fn()=>$svc->preview(CODE, $revision()), 'unverified');
 $github['assets'][0]['digest'] = 'sha256:' . $sha;
 if ($artifacts && !$fault) {
+    // RE1 and RE2 own separate journals. Only changed patches must block updates.
+    if ($old->files['system/library/patch.php'] === $new->files['system/library/patch.php']) {
+        Package::selfTransition($old, $new, true);
+        verify(($old->files['system/library/patch3.php'] ?? null) !== ($new->files['system/library/patch3.php'] ?? null), 'Expected changed RE3 bridge');
+        $db->query("INSERT INTO qa_ocn_updater VALUES(2,'applied')");
+    }
     blocked(fn()=>$svc->preview(CODE, $revision()), 'conflict');
     echo "PASS changed RE patch blocked with active rollback point\n";
     $db->query("UPDATE qa_ocn_updater SET phase='fresh'");

@@ -15,7 +15,7 @@ final class Re3Bridge {
         $manifest = 'system/ocn-integrity.json';
         $start = 'system/startup.php';
         $thumbnail = 'system/library/re_thumbnail.php';
-        $core = ['system/library/re_scheduler.php', $thumbnail, 'catalog/model/tool/image.php',
+        $core = ['system/library/mail/smtp.php','catalog/controller/checkout/confirm.php', 'system/library/re_scheduler.php', $thumbnail, 'catalog/model/tool/image.php',
             'catalog/model/catalog/product.php', $start];
         $css = 'catalog/view/stylesheet/stylesheet.css';
         $previous = $base["upload/$manifest"]->getContent();

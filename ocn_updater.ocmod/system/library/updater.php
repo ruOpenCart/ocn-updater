@@ -158,6 +158,7 @@ final class Updater {
             $name === self::ARCHIVE => [DIR_STORAGE, 'marketplace/ocn_admin.ocmod.zip'],
             $name === 'system/library/retention_history.php' => [DIR_SYSTEM, 'library/retention_history.php'],
             $name === 'system/library/retention_comparison.php' => [DIR_SYSTEM, 'library/retention_comparison.php'],
+            $name === 'system/library/mail/smtp.php' => [DIR_SYSTEM, 'library/mail/smtp.php'],
             $name === 'system/library/re_thumbnail.php' => [DIR_SYSTEM, 'library/re_thumbnail.php'],
             $name === 'system/library/re_scheduler.php' => [DIR_SYSTEM, 'library/re_scheduler.php'],
             $name === 'system/library/re_index.php' => [DIR_SYSTEM, 'library/re_index.php'],

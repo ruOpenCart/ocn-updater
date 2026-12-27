@@ -9,7 +9,7 @@ define('DIR_SYSTEM', DIR_OPENCART . 'system/');
 $updater = (new ReflectionClass(OcnUpdater\Updater::class))->newInstanceWithoutConstructor();
 $call = fn(string $name, ...$args) => (new ReflectionMethod($updater, $name))->invoke($updater, ...$args);
 $helper = 'system/library/re_thumbnail.php';
-$paths = [$helper,'catalog/model/tool/image.php','catalog/model/catalog/product.php','system/startup.php'];
+$paths = [$helper,'system/library/mail/smtp.php','catalog/model/tool/image.php','catalog/model/catalog/product.php','system/startup.php'];
 $source = ['version'=>'4.1.0.4.RE2', 'packages'=>['ocn_admin'=>'1.1.0'], 'files'=>[]];
 $patch = [];
 $check = static function(bool $ok, string $message): void {
@@ -38,10 +38,10 @@ try {
     $call('write', $snapshot, true);
     $check(!file_exists(DIR_OPENCART.$helper), 'New helper must be removed');
     foreach ($source['files'] as $name => $hash) $check(hash_file('sha256',DIR_OPENCART.$name) === $hash, 'Restore '.$name);
-    echo "PASS RE3 thumbnail helper, catalog, inventory and rollback\n";
+    echo "PASS RE3 SMTP, thumbnail helper, catalog, inventory and rollback\n";
 } finally {
     foreach ($paths as $name) if (is_file(DIR_OPENCART.$name)) unlink(DIR_OPENCART.$name);
-    foreach (['catalog/model/tool','catalog/model/catalog','catalog/model','catalog','system/library','system',''] as $dir) {
+    foreach (['catalog/model/tool','catalog/model/catalog','catalog/model','catalog','system/library/mail','system/library','system',''] as $dir) {
         if (is_dir(DIR_OPENCART.$dir)) rmdir(DIR_OPENCART.$dir);
     }
 }
