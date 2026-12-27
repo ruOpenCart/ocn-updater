@@ -33,7 +33,7 @@ foreach ([
     'extension_install(extension_install_id INT PRIMARY KEY,code VARCHAR(64),name TEXT,description TEXT,version VARCHAR(64),author TEXT,link TEXT,status TINYINT)',
     'extension_path(extension_path_id INT AUTO_INCREMENT PRIMARY KEY,extension_install_id INT,path VARCHAR(255))',
     'extension(extension VARCHAR(64),type VARCHAR(64),code VARCHAR(64))',
-    'modification(extension_install_id INT,version VARCHAR(64),xml TEXT,status TINYINT)',
+    'modification(modification_id INT,code VARCHAR(64),extension_install_id INT,version VARCHAR(64),xml TEXT,status TINYINT)',
     'setting(store_id INT,code VARCHAR(64),`key` VARCHAR(64),value TEXT)',
     'ocn_updater(id INT PRIMARY KEY,phase VARCHAR(20))',
     'notification(title VARCHAR(100),text TEXT,status TINYINT,date_added DATETIME)'
