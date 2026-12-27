@@ -59,7 +59,8 @@ class Updater extends \Opencart\System\Engine\Controller {
 		// Compare the scope and state shown to the operator. Descriptive checks may include changing free space.
 		return hash('sha256', serialize([
 			$report['current'], $report['target'], $report['state'], $report['files'], $report['components'],
-			$report['backup'], $report['can_apply'], $report['can_rollback'], array_column($report['checks'], 'ok')
+			$report['backup'], $report['can_apply'], $report['can_rollback'], array_column($report['checks'], 'ok'),
+			$report['from'] ?? '', $report['can_previous'] ?? false, $report['previous'] ?? ''
 		]));
 	}
 
@@ -232,9 +233,9 @@ class Updater extends \Opencart\System\Engine\Controller {
 			$report = $this->service()->inspect();
 			$data['revision'] = $this->revision($report);
 			$data['report'] = $report;
-			foreach (['apply', 'rollback'] as $action) {
-				if ($data['modify'] && $report['can_' . $action]) {
-					$data['actions'][$action] = $this->url->link(self::ROUTE . '.' . $action, $query);
+			foreach (['apply'=>'apply', 'rollback'=>'rollback', 'previous'=>'rollbackPrevious'] as $action=>$method) {
+				if ($data['modify'] && !empty($report['can_' . $action])) {
+					$data['actions'][$action] = $this->url->link(self::ROUTE . '.' . $method, $query);
 				}
 			}
 		} catch (\Throwable $e) {
@@ -248,7 +249,7 @@ class Updater extends \Opencart\System\Engine\Controller {
 				if (!preg_match('~^https://github\.com/ruOpenCart/[a-zA-Z0-9_-]+/releases/(?:tag/[a-zA-Z0-9_.+-]+|latest)$~D', $row['url'])) {
 					$row['url'] = '';
 				}
-				if (in_array($row['code'], ['re', 'ocn_backup'], true)) {
+				if (in_array($row['code'], ['re', 'ocn_backup'], true) || !$this->canChangePackage($row['code'])) {
 					$row['can_preview'] = $row['can_update'] = $row['can_restore'] = false;
 				}
 				if ($row['can_update'] && $row['code'] !== 'ocn_updater') {
@@ -330,6 +331,14 @@ class Updater extends \Opencart\System\Engine\Controller {
 		$this->change('rollback');
 	}
 
+	public function rollbackPrevious(): void {
+		$this->change('previous');
+	}
+
+	private function canChangePackage(string $code): bool {
+		return $code !== 'ocn_theme_ai_simple' || $this->user->hasPermission('modify', 'marketplace/modification');
+	}
+
 	private function canPost(): bool {
 		if (!$this->canView() || !$this->canModify()) {
 			$this->response->addHeader('HTTP/1.1 403 Forbidden');
@@ -355,15 +364,16 @@ class Updater extends \Opencart\System\Engine\Controller {
 				$service = $this->service();
 				$report = $service->inspect();
 				$notice = 'error_changed';
-				if ($report['can_' . $action] && $this->revision($report) === ($this->request->post['revision'] ?? null)) {
+				if (!empty($report['can_' . $action]) && $this->revision($report) === ($this->request->post['revision'] ?? null)) {
 					$notice = '';
 					if ($action !== 'apply' || $this->protect($this->revision($report), fn() => $this->revision($service->inspect()))) {
-						$service->{$action}();
-						$notice = 'success_' . $action;
+						if ($action === 'previous') $service->rollbackPrevious();
+						else $service->{$action}();
+						$notice = $action === 'apply' ? 'success_apply' : 'success_rollback';
 					}
 				}
 			} catch (\Throwable $e) {
-				$notice = $e->getMessage() === 'point' ? 'error_point' : 'error_' . $action;
+				$notice = $e->getMessage() === 'point' ? 'error_point' : ($action === 'apply' ? 'error_apply' : 'error_rollback');
 			}
 		}
 
@@ -398,6 +408,10 @@ class Updater extends \Opencart\System\Engine\Controller {
 		try {
 			require_once DIR_EXTENSION . 'ocn_updater/system/library/batch.php';
 			$batch = new \OcnUpdater\Batch($this->components());
+			if ($action !== 'cancel' && !$this->canChangePackage('ocn_theme_ai_simple')
+				&& (isset($post['selected']['ocn_theme_ai_simple']) || in_array('ocn_theme_ai_simple', array_column($state['items'] ?? [], 'code'), true))) {
+				throw new \RuntimeException('changed');
+			}
 			if ($action === 'plan' && !$state && is_array($post['selected'] ?? null)) {
 				$state = $batch->plan($post['selected']);
 				$state['backup_required'] = $this->backupInstalled();
@@ -447,7 +461,7 @@ class Updater extends \Opencart\System\Engine\Controller {
 			$service = $this->components();
 			if ($code !== '') {
 				$rows = array_column($service->listing(), null, 'code');
-				if (!isset($rows[$code])) {
+				if (!isset($rows[$code]) || ($action !== 'refresh' && !$this->canChangePackage($code))) {
 					throw new \RuntimeException('changed');
 				}
 			}
@@ -527,6 +541,7 @@ class Updater extends \Opencart\System\Engine\Controller {
 		}
 
 		// Keep the recovery records and backups intact across a reinstall.
+		$this->components()->assertRemovable();
 		$this->activity()->install();
 		if ($this->activity()->settings()['enabled']) {
 			$this->activity()->schedule(false);

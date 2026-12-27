@@ -28,4 +28,8 @@ class Updater {
 	public function rollback(): void {
 		$this->fixture->calls[] = 'rollback';
 	}
+
+	public function rollbackPrevious(): void {
+		$this->fixture->calls[] = 'previous';
+	}
 }

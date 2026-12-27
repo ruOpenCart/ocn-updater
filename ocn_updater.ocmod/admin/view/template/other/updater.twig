@@ -90,7 +90,7 @@
           <section class="card" aria-labelledby="updater-actions">
             <h2 class="card-header h5" id="updater-actions">{{ text_safety }}</h2>
             <div class="card-body">
-              <p>{{ text_local }}</p>
+              <p>{{ text_local }} <strong>{{ report.from|escape }} → {{ report.target|escape }}</strong></p>
               <p>{{ text_copy }}</p>
               {% if not modify %}
                 <p class="alert alert-info mb-0">{{ text_read_only }}</p>
@@ -103,9 +103,15 @@
                   {% endif %}
                   <div class="form-check mb-3">
                     <input type="checkbox" class="form-check-input" id="confirm-{{ action }}" name="confirm" value="1" required/>
-                    <label class="form-check-label" for="confirm-{{ action }}">{{ _context['confirm_' ~ action] }}</label>
+                    <label class="form-check-label" for="confirm-{{ action }}">{{ action == 'apply' ? confirm_apply : confirm_rollback }}</label>
                   </div>
-                  <button class="btn {{ action == 'apply' ? 'btn-primary' : 'btn-outline-danger' }} w-100 text-wrap" type="submit">{{ action == 'apply' and backup_installed ? (backup_progress.target == 're' and backup_progress.revision == revision ? button_point_apply : button_point_queue) : _context['button_' ~ action] }}</button>
+                  <button class="btn {{ action == 'apply' ? 'btn-primary' : 'btn-outline-danger' }} w-100 text-wrap" type="submit">
+                    {% if action == 'apply' %}
+                      {{ backup_installed ? (backup_progress.target == 're' and backup_progress.revision == revision ? button_point_apply : button_point_queue) : button_apply }} · {{ report.target|escape }}
+                    {% else %}
+                      {{ button_rollback }} · {{ action == 'previous' ? report.previous|escape : report.from|escape }}
+                    {% endif %}
+                  </button>
                 </form>
               {% endfor %}
             </div>
@@ -355,6 +361,10 @@
                   {% set color = row.state == 'available' ? 'primary' : (row.state == 'current' ? 'success' : (row.state in ['unchecked','newer','manual'] ? 'secondary' : 'warning')) %}
                   <span class="badge text-bg-{{ color }} text-wrap" data-state="{{ row.state|escape }}">{{ _context['pkg_' ~ row.state] }}</span>
                   {% if row.checked %}<small class="d-block text-body-secondary mt-1">{{ row.checked|escape }} UTC</small>{% endif %}
+                  {% if row.chain %}
+                    <div class="small mt-2 fw-semibold text-break">{{ row.current|escape }} → {{ row.chain|join(' → ')|escape }}</div>
+                    <div class="small">{{ text_chain }}</div>
+                  {% endif %}
                   {% if row.migration %}
                     <div class="small mt-2 fw-semibold">{{ text_schema }}</div>
                     <ul class="small ps-3 mb-0 text-break">

@@ -77,14 +77,19 @@ final class Components {
         return $this->query("SELECT code FROM {$this->p}ocn_snapshots WHERE slot='pending'")->rows;
     }
 
+    public function assertRemovable(): void {
+        if ($this->pending() || $this->query("SELECT id FROM {$this->p}ocn_updater
+            WHERE id IN (1,2) AND phase IN ('applying','undoing','applied')")->rows) throw new Failure('conflict');
+    }
+
     public function listing(): array {
         // RE installs packages via SQL and beta.1 predates these tables.
         if (count($this->query("SELECT table_name FROM information_schema.tables WHERE table_schema=DATABASE()
             AND table_name IN ('{$this->p}ocn_releases','{$this->p}ocn_snapshots')")->rows) !== 2) $this->install();
         $reports = array_column($this->query("SELECT * FROM {$this->p}ocn_releases")->rows, null, 'code');
-        $backups = array_column($this->query("SELECT code,created,previous,checksum,slot FROM {$this->p}ocn_snapshots ORDER BY slot")->rows, null, 'code');
+        $backups = array_column($this->query("SELECT code,created,previous,checksum,slot FROM {$this->p}ocn_snapshots WHERE slot IN ('last','pending') ORDER BY slot")->rows, null, 'code');
         $summary = $backups ? array_column($this->query("SELECT code,JSON_EXTRACT(payload,'$.summary') AS steps
-            FROM {$this->p}ocn_snapshots ORDER BY slot")->rows, 'steps', 'code') : [];
+            FROM {$this->p}ocn_snapshots WHERE slot IN ('last','pending') ORDER BY slot")->rows, 'steps', 'code') : [];
         $pending = $this->pending();
         $rows = [];
         foreach ($this->installed() as $code => $item) {
@@ -107,6 +112,7 @@ final class Components {
                 'backup'=>$b['created'] ?? '', 'previous'=>$b['previous'] ?? '',
                 'revision'=>hash('sha256', serialize([$item, $cache, $b])),
                 'migration'=>$migration, 'can_preview'=>!$pending && $state === 'available',
+                'chain'=>$preview['chain'] ?? [],
                 'can_update'=>!$pending && (bool)$preview,
                 'can_restore'=>($recovery || (!$pending && $b)) && !in_array($code, ['re','ocn_backup'], true)
             ];
@@ -198,7 +204,7 @@ final class Components {
         return $rows[0];
     }
 
-    private function prepare(string $code, bool $undo, string $temp, string $revision): array {
+    private function prepare(string $code, bool $undo, string $temp, string $revision, array &$next): array {
         $archive = Tree::archive($code);
         if (!is_file($archive) || filesize($archive) > 8388608) throw new Failure('conflict');
         $current = $this->registry($code);
@@ -216,6 +222,17 @@ final class Components {
             if ($this->state($code, $current['version'], $r) !== 'available') throw new Failure('changed');
             $this->github->download($code, $r, $temp);
             $pkg = new Package($temp, $code, $r['version']);
+            $from = $pkg->meta['ocn_schema']['from'] ?? null;
+            if ($code !== 'ocn_updater' && is_array($from) && !in_array($current['version'], $from, true)) {
+                // Resolve only after verifying the final ZIP. Each earlier ZIP must independently
+                // authorize its predecessor. Keep all downloads outside the write transaction.
+                $path = $this->github->path($code, $current['version'], $r);
+                if (count($path) < 2) throw new Failure('incompatible');
+                $next = $this->stages($code, $current, $bytes, $temp, $path);
+                $first = array_shift($next);
+                $first['report'] = $cache['report'];
+                return $first;
+            }
             $new = array_replace($current, array_intersect_key($pkg->meta, array_flip(['name','description','version','author','link'])));
             $j = ['code'=>$code,'old'=>$current,'new'=>$new,'sha'=>$r['sha256'],'before'=>base64_encode($bytes)];
             if ($code === 'ocn_updater') {
@@ -228,6 +245,41 @@ final class Components {
         $j['after'] = base64_encode($bytes);
         $j['undo'] = $undo;
         return $j;
+    }
+
+    /** Resolve a bounded chain. Never execute package PHP or trust the index to describe actual DDL. */
+    private function stages(string $code, array $current, string $bytes, string $temp, array $path): array {
+        $final = file_get_contents($temp);
+        $before = base64_encode($bytes);
+        $size = strlen($bytes);
+        $stages = [];
+        $schema = new Schema($this->db);
+        $tables = [];
+        foreach ($path as $i=>$release) {
+            $last = $i === count($path) - 1;
+            if ($last) {
+                if (file_put_contents($temp, $final) !== strlen($final)) throw new Failure('backup');
+            } else {
+                if (file_put_contents($temp, '') !== 0) throw new Failure('backup');
+                $this->github->download($code, $release, $temp, true);
+            }
+            $pkg = new Package($temp, $code, $release['version']);
+            $bytes = file_get_contents($temp);
+            $size += strlen($bytes);
+            if ($size > 16 * 1024 * 1024 || !hash_equals($release['sha256'], hash('sha256',$bytes))) throw new Failure('unverified');
+            $new = array_replace($current, array_intersect_key($pkg->meta, array_flip(['name','description','version','author','link'])));
+            $plan = $schema->plan($code, $current['version'], $pkg->meta);
+            // A later migration cannot be previewed against a table another step will change.
+            if (array_intersect_key($tables, $plan)) throw new Failure('schema');
+            $tables += $plan;
+            $after = base64_encode($bytes);
+            $stages[] = ['code'=>$code,'old'=>$current,'new'=>$new,'before'=>$before,'after'=>$after,
+                'sha'=>$release['sha256'],'schema'=>$plan,'undo'=>false];
+            $before = $after;
+            $current = $new;
+            unset($pkg);
+        }
+        return $stages;
     }
 
     private function unpack(array $j, string $temp): array {
@@ -322,8 +374,23 @@ final class Components {
             if (!$cancel) {
                 if ($j['undo']) {
                     $this->query("DELETE FROM {$this->p}ocn_snapshots WHERE code='$code' AND slot='last'");
+                    if (!empty($j['prior'])) {
+                        $slot = 'hop' . (int)$j['prior'];
+                        $previous = $this->snapshot($code, $slot);
+                        if ($previous['new'] != $j['old'] || !hash_equals($previous['sha'], hash('sha256', base64_decode($j['before'], true)))) {
+                            throw new Failure('backup');
+                        }
+                        $this->query("UPDATE {$this->p}ocn_snapshots SET slot='last' WHERE code='$code' AND slot='$slot'");
+                    }
                 } else {
                     unset($j['after']);
+                    if (!empty($j['prior'])) {
+                        $slot = 'hop' . (int)$j['prior'];
+                        $this->query("UPDATE {$this->p}ocn_snapshots SET slot='$slot' WHERE code='$code' AND slot='last'");
+                        $this->snapshot($code, $slot);
+                    } else {
+                        $this->query("DELETE FROM {$this->p}ocn_snapshots WHERE code='$code' AND slot LIKE 'hop%'");
+                    }
                     $this->save('last', $j);
                 }
             }
@@ -349,17 +416,18 @@ final class Components {
             $row = array_column($this->listing(), null, 'code')[$code] ?? [];
             $action = $preview ? 'can_preview' : ($undo ? 'can_restore' : 'can_update');
             if (empty($row[$action]) || !hash_equals($row['revision'], $revision)) throw new Failure('changed');
-            $phase = $this->query("SELECT phase FROM {$this->p}ocn_updater WHERE id IN (1,2)
-                AND phase IN ('applying','undoing','applied') ORDER BY (phase='applied') ASC LIMIT 1")->row['phase'] ?? '';
-            if (in_array($phase, ['applying','undoing'], true)) throw new Failure('busy');
-            if ($phase === 'applied' && $code === 'ocn_admin') throw new Failure('conflict');
+            $bridges = array_column($this->query("SELECT id,phase FROM {$this->p}ocn_updater WHERE id IN (1,2)
+                AND phase IN ('applying','undoing','applied')")->rows, 'phase', 'id');
+            if (array_intersect($bridges, ['applying','undoing'])) throw new Failure('busy');
+            if ($bridges && $code === 'ocn_admin') throw new Failure('conflict');
             $temp = tempnam(sys_get_temp_dir(), 'ocn');
             if (!$temp) throw new Failure('backup');
             $pending = $row['state'] === 'recovery';
-            $j = $pending ? $this->snapshot($code, 'pending') : $this->prepare($code, $undo, $temp, $revision);
+            $next = [];
+            $j = $pending ? $this->snapshot($code, 'pending') : $this->prepare($code, $undo, $temp, $revision, $next);
             [$old,$new] = $this->unpack($j, $temp);
             if ($code === 'ocn_updater') {
-                Package::selfTransition($old, $new, $phase === 'applied');
+                Package::selfTransition($old, $new, isset($bridges[1]), isset($bridges[2]));
                 if (($j['schema'] ?? []) !== [] || !preg_match('/^[a-f0-9]{32}$/D', $j['write_id'] ?? '')) throw new Failure('backup');
             }
             if (!$pending) {
@@ -373,11 +441,26 @@ final class Components {
                 if (!$undo) {
                     $j['schema'] = $schema->plan($code, $j['old']['version'], $new->meta);
                     $this->sync($j, $old, $new, false);
-                    $hash = hash('sha256', serialize([$j['schema'], $j['old'], hash('sha256', $j['before']), $j['sha'], $j['ocmod'] ?? null]));
+                    $scope = [$j['schema'], $j['old'], hash('sha256', $j['before']), $j['sha'], $j['ocmod'] ?? null];
+                    foreach ($next as $step) $scope[] = [$step['new']['version'], $step['sha'], $step['schema']];
+                    $hash = hash('sha256', serialize($scope));
                     $report = json_decode($j['report'], true, 8, JSON_THROW_ON_ERROR);
                     if ($preview) {
                         $report['preview'] = ['hash'=>$hash,'from'=>$j['old']['version'],
                             'ru'=>Schema::describe($j['schema'], true, false), 'en'=>Schema::describe($j['schema'], false, false)];
+                        if ($next) {
+                            $report['preview']['chain'] = [];
+                            $report['preview']['ru'] = $report['preview']['en'] = [];
+                            foreach ([$j,...$next] as $step) {
+                                $v = $step['new']['version'];
+                                $report['preview']['chain'][] = $v;
+                                foreach (['ru','en'] as $lang) {
+                                    foreach (Schema::describe($step['schema'], $lang === 'ru', false) as $line) {
+                                        $report['preview'][$lang][] = $v . ' · ' . $line;
+                                    }
+                                }
+                            }
+                        }
                         $json = json_encode($report, JSON_UNESCAPED_UNICODE | JSON_THROW_ON_ERROR);
                         if (strlen($json) > 65000) throw new Failure('schema');
                         $this->query("UPDATE {$this->p}ocn_releases SET report=" . $this->quote($json) .
@@ -388,34 +471,66 @@ final class Components {
                     if (($report['preview']['hash'] ?? '') !== $hash) throw new Failure('changed');
                     unset($j['report']);
                     $j['summary'] = ['ru'=>Schema::describe($j['schema'], true, true), 'en'=>Schema::describe($j['schema'], false, true)];
-                }
-                $schema->verify($j['schema'] ?? [], $undo);
-                $this->query('START TRANSACTION');
-                try {
-                    $this->sync($j, $old, $new, false);
-                    $j['maintenance'] = $this->maintenance('1');
-                    $this->save('pending', $j);
-                    $this->query('COMMIT');
-                } catch (\Throwable $e) {
-                    $this->query('ROLLBACK');
-                    throw $e;
+                    $j['target'] = $report['version'];
                 }
             }
-            try {
-                $this->finish($j, $old, $new, $pending && !$j['undo'], $pending);
-            } catch (\Throwable $e) {
-                if (!$this->pending()) throw $e;
-                if ($undo) throw new Failure('recovery');
-                try {
-                    $this->finish($j, $old, $new, true);
-                } catch (\Throwable) {
-                    throw new Failure('recovery');
-                }
-                throw $e;
+            if ($next) {
+                // Record the first hop separately from the aggregate result, even when a later step stops.
+                (new Activity($this->db))->track('update', $code, $j['old']['version'], $j['new']['version'],
+                    fn() => $this->commitStep($j, $old, $new, false));
+            } else {
+                $this->commitStep($j, $old, $new, $pending);
+            }
+            unset($old,$new);
+            foreach ($next as $step) {
+                $step['target'] = $j['target'];
+                $step['summary'] = ['ru'=>Schema::describe($step['schema'], true, true), 'en'=>Schema::describe($step['schema'], false, true)];
+                (new Activity($this->db))->track('update', $code, $step['old']['version'], $step['new']['version'],
+                    function () use ($step, $temp, $code) {
+                        [$src,$dst] = $this->unpack($step, $temp);
+                        Tree::verify($code, $src);
+                        $this->commitStep($step, $src, $dst, false);
+                    });
             }
         } finally {
             if ($temp && is_file($temp)) unlink($temp);
             $this->query("SELECT RELEASE_LOCK('$lock')");
+        }
+    }
+
+    private function commitStep(array $j, Package $old, Package $new, bool $pending): void {
+        $undo = $j['undo'];
+        if (!$pending) {
+            (new Schema($this->db))->verify($j['schema'] ?? [], $undo);
+            $this->query('START TRANSACTION');
+            try {
+                $this->sync($j, $old, $new, false);
+                if (!$undo && $this->query("SELECT 1 FROM {$this->p}ocn_snapshots WHERE code='{$j['code']}' AND slot='last' FOR UPDATE")->row) {
+                    $prior = $this->snapshot($j['code'], 'last');
+                    if (($prior['target'] ?? '') === $j['target'] && $prior['new'] == $j['old']
+                        && hash_equals($prior['sha'], hash('sha256', base64_decode($j['before'], true)))) {
+                        $j['prior'] = 1 + ($prior['prior'] ?? 0);
+                    }
+                }
+                $j['maintenance'] = $this->maintenance('1');
+                $this->save('pending', $j);
+                $this->query('COMMIT');
+            } catch (\Throwable $e) {
+                $this->query('ROLLBACK');
+                throw $e;
+            }
+        }
+        try {
+            $this->finish($j, $old, $new, $pending && !$j['undo'], $pending);
+        } catch (\Throwable $e) {
+            if (!$this->pending()) throw $e;
+            if ($undo || $pending) throw new Failure('recovery');
+            try {
+                $this->finish($j, $old, $new, true);
+            } catch (\Throwable) {
+                throw new Failure('recovery');
+            }
+            throw $e;
         }
     }
 }

@@ -65,7 +65,7 @@ final class Package {
     }
 
     /** Both sides must understand the same pending snapshot and the same recovery entry points. */
-    public static function selfTransition(self $old, self $new, bool $ownsBridge): void {
+    public static function selfTransition(self $old, self $new, bool $ownsBridge, bool $ownsRe3 = false): void {
         foreach ([$old,$new] as $pkg) {
             if (($pkg->meta['code'] ?? '') !== 'ocn_updater' || ($pkg->meta['ocn_self_update'] ?? null) !== 1
                 || ($pkg->meta['ocn_schema'] ?? null) !== ['format'=>1, 'from'=>[], 'tables'=>[]]) {
@@ -82,6 +82,10 @@ final class Package {
         if (!Schema::selfVersion($old->meta['version'], $new->meta['version'])) throw new \RuntimeException('incompatible');
         // An applied RE1 bridge owns the rollback journal until its patch is rolled back.
         if ($ownsBridge && $old->files['system/library/patch.php'] !== $new->files['system/library/patch.php']) {
+            throw new \RuntimeException('conflict');
+        }
+        $path = 'system/library/patch3.php';
+        if ($ownsRe3 && (empty($old->files[$path]) || ($new->files[$path] ?? null) !== $old->files[$path])) {
             throw new \RuntimeException('conflict');
         }
     }

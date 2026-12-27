@@ -274,6 +274,18 @@ foreach (['ru-ru', 'en-gb'] as $locale) {
 	$controller->apply();
 	$controller->rollback();
 	checkUI($db->calls === ['apply','rollback'], 'Only available operation runs');
+	$priorReport = $db->report;
+	$db->report = array_replace($priorReport, ['can_rollback'=>false, 'can_previous'=>true, 'from'=>'4.1.0.4.RE2',
+		'current'=>'4.1.0.4.RE2', 'target'=>'4.1.0.4.RE3', 'previous'=>'4.1.0.4.RE1']);
+	$controller->index();
+	checkUI(str_contains($response->output, 'updater.rollbackPrevious&amp;user_token=')
+		&& str_contains($response->output, '4.1.0.4.RE1') && str_contains($response->output, '4.1.0.4.RE3'), 'Two bridges');
+	$controller->rollbackPrevious();
+	checkUI(count($db->calls)===2, 'Expired RE revision rejected');
+	$request->post['revision'] = $load->values['revision'];
+	$controller->rollbackPrevious();
+	checkUI(array_pop($db->calls)==='previous', 'Previous RE rollback');
+	$db->report=$priorReport;
 	$request->post = [];
 	$controller->refresh();
 	$request->server['HTTP_X_REQUESTED_WITH'] = 'XMLHttpRequest';
@@ -283,6 +295,17 @@ foreach (['ru-ru', 'en-gb'] as $locale) {
 	checkUI($db->componentCalls === [['refresh', ''], ['refresh', 'ocn_slider']], 'Only explicit requests');
 	unset($request->server['HTTP_X_REQUESTED_WITH']);
 	$db->componentCalls = [];
+	$db->items['ocn_theme_ai_simple'] = ['code'=>'ocn_theme_ai_simple','can_update'=>true,
+		'chain'=>['1.3.0','1.4.0']] + $db->items['ocn_slider'];
+	$controller->index();
+	checkUI(str_contains($response->output, '1.0.0 → 1.3.0 → 1.4.0'), 'Show every hop');
+	$user->denied = 'marketplace/modification';
+	$request->post = ['code'=>'ocn_theme_ai_simple','confirm'=>'1','revision'=>'initial'];
+	$controller->update();
+	checkUI(!$db->componentCalls, 'Theme change requires OCMOD permission');
+	$user->denied = '';
+	unset($db->items['ocn_theme_ai_simple']);
+	$request->post = ['code'=>'ocn_slider'];
 	$request->post['revision'] = 'stale';
 	$controller->preview();
 	$request->post['revision'] = 'initial';
