@@ -105,6 +105,11 @@ final class Tree {
         $code = $j['code'];
         [$src, $dst] = $back ? [$new, $old] : [$old, $new];
         $id = $code === 'ocn_updater' ? $j['write_id'] : '';
+        // Resuming a theme update must also reconcile interrupted package writes,
+        // otherwise an unfinished .tmp file would block cache recovery.
+        if (isset($j['ocmod'])) {
+            $id = hash('sha256', serialize([$j['ocmod'], $j['sha'], hash('sha256', $j['before'])]));
+        }
         $before = base64_decode($j[$back ? 'after' : 'before']);
         $after = base64_decode($j[$back ? 'before' : 'after']);
         $names = $src->files + $dst->files;

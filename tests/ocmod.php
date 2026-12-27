@@ -1,7 +1,7 @@
 <?php
 declare(strict_types=1);
 
-use OcnUpdater\{Ocmod,Package};
+use OcnUpdater\{Ocmod,Package,Tree};
 
 if (PHP_SAPI !== 'cli') exit;
 require dirname(__DIR__) . '/ocn_updater.ocmod/system/library/components.php';
@@ -9,6 +9,7 @@ const DB_PREFIX = 'test_';
 $dir = sys_get_temp_dir() . '/ocmod-' . bin2hex(random_bytes(8)) . '/';
 define('DIR_SYSTEM', $dir . 'system/');
 define('DIR_EXTENSION', $dir . 'extension/');
+define('DIR_STORAGE', $dir);
 $cache = DIR_EXTENSION . 'ocmod/system/engine/loader.php';
 $original = DIR_SYSTEM . 'engine/loader.php';
 mkdir(dirname($cache), 0700, true);
@@ -71,6 +72,31 @@ try {
     file_put_contents($tmp,substr($after,0,-1));
     Ocmod::apply($j,$old,$new,true);
     check(!file_exists($tmp));
+    // Simulate an interruption after writing the new cache and a partial theme file.
+    $package = DIR_EXTENSION . $j['code'];
+    mkdir($package);
+    mkdir(DIR_STORAGE . 'marketplace');
+    $old->files = ['install.json'=>'theme-old'];
+    $new->files = ['install.json'=>'theme-new'];
+    $j += ['sha'=>hash('sha256','zip2'),'before'=>base64_encode('zip1'),'after'=>base64_encode('zip2')];
+    $id = hash('sha256', serialize([$j['ocmod'], $j['sha'], hash('sha256', $j['before'])]));
+    $partial = $package . '/.ocn-' . hash('sha256', $id . 'install.json') . '.tmp';
+    $archive = Tree::archive($j['code']);
+    try {
+        file_put_contents($archive, 'zip2');
+        file_put_contents($package . '/install.json','theme-new');
+        file_put_contents($partial, 'theme-o');
+        file_put_contents($cache, $after);
+        $verify();
+        Tree::apply($j,$old,$new,true);
+        Ocmod::apply($j,$old,$new,true);
+        check(file_get_contents($cache) === $before && file_get_contents($archive) === 'zip1' &&
+            file_get_contents($package . '/install.json') === 'theme-old' && !file_exists($partial));
+    } finally {
+        foreach ([$archive,$package . '/install.json',$partial] as $file) if (is_file($file)) unlink($file);
+        rmdir($package);
+        rmdir(DIR_STORAGE . 'marketplace');
+    }
     unset($j['maintenance'],$j['ocmod']);
     $mod['status'] = 0;
     unlink($cache);
