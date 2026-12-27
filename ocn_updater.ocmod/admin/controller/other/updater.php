@@ -150,6 +150,31 @@ class Updater extends \Opencart\System\Engine\Controller {
 		}
 	}
 
+	public function diagnostics(): void {
+		$this->response->addHeader('Cache-Control: private, no-store');
+		if (!$this->canView()) {
+			$this->response->addHeader('HTTP/1.1 403 Forbidden');
+			return;
+		}
+		try {
+			$root = DIR_EXTENSION . 'ocn_updater/';
+			$meta = json_decode((string)@file_get_contents($root . 'install.json'), true);
+			$kit = json_decode((string)@file_get_contents($root . 'system/library/kit/kit.json'), true);
+			$report = $this->activity()->diagnostics([
+				'opencart' => VERSION, 're' => defined('OCN_RE_VERSION') ? OCN_RE_VERSION : '',
+				'php' => PHP_VERSION, 'updater' => $meta['version'] ?? '', 'kit' => $kit['version'] ?? ''
+			]);
+			$json = json_encode($report, JSON_PRETTY_PRINT | JSON_THROW_ON_ERROR);
+		} catch (\Throwable) {
+			$this->response->addHeader('HTTP/1.1 503 Service Unavailable');
+			return;
+		}
+		$this->response->addHeader('Content-Type: application/json; charset=utf-8');
+		$this->response->addHeader('X-Content-Type-Options: nosniff');
+		$this->response->addHeader('Content-Disposition: attachment; filename="ocn-updater-' . gmdate('Ymd-His') . '.json"');
+		$this->response->setOutput($json . "\n");
+	}
+
 	public function index(): void {
 		if (!$this->canView()) {
 			$this->response->addHeader('HTTP/1.1 403 Forbidden');
@@ -252,6 +277,7 @@ class Updater extends \Opencart\System\Engine\Controller {
 			$data['schedule'] = $activity->settings();
 			$data['history'] = $activity->history();
 			$data['errors'] = $activity->history(true);
+			$data['diagnostics'] = $this->url->link(self::ROUTE . '.diagnostics', $query);
 			if ($data['modify']) {
 				$data['schedule_action'] = $this->url->link(self::ROUTE . '.schedule', $query);
 			}

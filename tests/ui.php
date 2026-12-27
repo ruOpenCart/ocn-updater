@@ -130,6 +130,9 @@ foreach (['ru-ru', 'en-gb'] as $locale) {
 	$controller->schedule();
 	$user->denied = '';
 	$request->get['user_token'] = 'bad';
+	$response->status = 0;
+	$controller->diagnostics();
+	checkUI($response->status === 403, 'No report with an invalid token');
 	$controller->schedule();
 	checkUI(!$crons->rows && !isset($db->scheduled), 'Schedule ACL and token');
 	$request->get['user_token'] = $token;
@@ -151,6 +154,11 @@ foreach (['ru-ru', 'en-gb'] as $locale) {
 	$data = ['menus' => []];
 	$user->access = false;
 	$nav->index($route, $data);
+	if (!$user->access) {
+		$response->status = 0;
+		$controller->diagnostics();
+		checkUI($response->status === 403, 'No report without access');
+	}
 	$controller->index();
 	checkUI(!$data['menus'] && $response->status === 403, 'No sidebar or report without access');
 	$user->access = true;

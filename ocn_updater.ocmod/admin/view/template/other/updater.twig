@@ -141,6 +141,8 @@
             {% endif %}
           </div>
           <p id="ocn-cron-note" class="form-text mt-2">{{ text_cron_note }}</p>
+          <a class="btn btn-outline-primary" href="{{ diagnostics }}" download aria-describedby="ocn-report-note"><i class="fa-solid fa-download" aria-hidden="true"></i> {{ button_diagnostics }}</a>
+          <p id="ocn-report-note" class="form-text">{{ text_diagnostics }}</p>
           {% for kind, records in {'history': history, 'errors': errors} %}
             <details class="border-top pt-2 mt-2">
               <summary class="fw-semibold">{{ _context['text_' ~ kind] }} ({{ records|length }})</summary>

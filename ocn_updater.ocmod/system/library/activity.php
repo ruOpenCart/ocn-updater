@@ -49,6 +49,25 @@ final class Activity {
         ], $rows);
     }
 
+    /** Revalidate even historical rows. Never copy arbitrary database fields into support files. */
+    public function diagnostics(array $versions): array {
+        $version = static fn(string $v): string => preg_match('/^\d{1,4}(?:\.\d{1,5}){0,3}(?:\.RE\d+|-(?:alpha|beta|rc)\.\d+)?$/iD', $v) ? $v : '';
+        $clean = static fn(array $row): array => [
+            'utc' => preg_match('/^\d{4}-\d\d-\d\d \d\d:\d\d:\d\d$/D', $row['created']) ? $row['created'] : '',
+            'operation' => in_array($row['action'], ['apply','rollback','preview','update','restore','refresh','auto','schedule'], true) ? $row['action'] : 'unknown',
+            'component' => preg_match('/^(?:re|all|ocn_[a-z0-9_]{1,60})$/D', $row['code']) ? $row['code'] : 'unknown',
+            'before' => $version($row['before']),
+            'after' => $version($row['after']),
+            'error' => $row['error'] === '' || in_array($row['error'], self::ERRORS, true) ? $row['error'] : 'failed'
+        ];
+        return [
+            'format' => 1, 'generated_utc' => gmdate('c'),
+            'versions' => array_map($version, array_intersect_key($versions, array_flip(['opencart','re','php','updater','kit']))),
+            'history' => array_map($clean, $this->history()),
+            'errors' => array_map($clean, $this->history(true))
+        ];
+    }
+
     private static function value(string $value): string {
         return preg_match('/^[a-z0-9._+-]{0,64}$/iD', $value) ? $value : '';
     }
