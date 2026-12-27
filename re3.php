@@ -14,7 +14,9 @@ final class Re3Bridge {
         $base = new PharData(realpath($archive));
         $manifest = 'system/ocn-integrity.json';
         $start = 'system/startup.php';
-        $scheduler = 'system/library/re_scheduler.php';
+        $thumbnail = 'system/library/re_thumbnail.php';
+        $core = ['system/library/re_scheduler.php', $thumbnail, 'catalog/model/tool/image.php',
+            'catalog/model/catalog/product.php', $start];
         $css = 'catalog/view/stylesheet/stylesheet.css';
         $previous = $base["upload/$manifest"]->getContent();
         $old = json_decode($previous, true, 16, JSON_THROW_ON_ERROR);
@@ -35,21 +37,24 @@ final class Re3Bridge {
                 $reduced = json_encode($data, JSON_UNESCAPED_SLASHES|JSON_UNESCAPED_UNICODE|JSON_THROW_ON_ERROR) . "\n";
                 $expected = $data;
                 $expected['version'] = '4.1.0.4.RE3';
-                $expected['files'][$scheduler] = hash_file('sha256', "$target/$scheduler");
-                $expected['files'][$start] = hash_file('sha256', "$target/$start");
+                foreach ($core as $name) {
+                    if (!is_file("$target/$name")) throw new RuntimeException("Missing RE3 file: $name");
+                    $expected['files'][$name] = hash_file('sha256', "$target/$name");
+                }
+                ksort($expected['files'], SORT_STRING);
             } elseif ($data !== $expected) {
                 throw new RuntimeException('RE3 core or Admin changed outside the reviewed migration');
             }
         }
         $files = [];
-        foreach ([$css,$scheduler,$start] as $name) {
-            $before = $base["upload/$name"]->getContent();
+        foreach ([$css,...$core] as $name) {
+            $before = $name === $thumbnail ? null : $base["upload/$name"]->getContent();
             $after = file_get_contents("$target/$name");
             if (!$after || $before === $after) throw new RuntimeException("Expected change: $name");
             if ($name === $start && $after !== str_replace('4.1.0.4.RE2','4.1.0.4.RE3',$before)) {
                 throw new RuntimeException('Unreviewed startup change');
             }
-            $files[$name] = ['from'=>hash('sha256',$before),'to'=>hash('sha256',$after),'data'=>base64_encode($after)];
+            $files[$name] = ['from'=>$before === null ? null : hash('sha256',$before),'to'=>hash('sha256',$after),'data'=>base64_encode($after)];
         }
         return ['from'=>'4.1.0.4.RE2', 'to'=>'4.1.0.4.RE3', 'admin'=>'1.1.0', 'files'=>$files,
             'manifests'=>[hash('sha256',$previous),hash('sha256',$reduced),self::MOBILE_MANIFEST]];

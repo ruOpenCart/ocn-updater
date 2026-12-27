@@ -22,7 +22,7 @@ final class Updater {
         'catalog/controller/checkout/shipping_method.php',
         'catalog/controller/checkout/confirm.php', 'catalog/controller/common/cart.php', 'catalog/controller/cron/subscription.php',
         'catalog/controller/mail/order.php', 'catalog/controller/startup/session.php', 'catalog/model/catalog/product.php',
-        'catalog/model/checkout/cart.php', 'catalog/model/checkout/order.php', 'cron.php'
+        'catalog/model/checkout/cart.php', 'catalog/model/checkout/order.php', 'catalog/model/tool/image.php', 'cron.php'
     ];
     private const RETENTION_JS = 'admin/view/javascript/ocn/retention.js';
     private const RETENTION_EVENTS = [
@@ -92,15 +92,26 @@ final class Updater {
             $updated = $data;
         } else {
             $valid = in_array($hash,$bridge['manifests'],true);
-            $updated = str_replace(['"version":"'.self::RE2.'"','"system/startup.php":"'.$start['from'].'"'],
-                ['"version":"'.self::RE3.'"','"system/startup.php":"'.$start['to'].'"'],$data,$changes);
-            $scheduler = $this->patch['system/library/re_scheduler.php'];
-            $updated = str_replace('"system/library/re_scheduler.php":"'.$scheduler['from'].'"',
-                '"system/library/re_scheduler.php":"'.$scheduler['to'].'"',$updated,$replaced);
-            $valid = $valid && $changes === 2 && $replaced === 1;
+            $updated = $valid ? $this->updatedInventory($data) : '';
+            $valid = $valid && $updated !== '';
         }
         $this->patch[self::INVENTORY] = ['from'=>$valid ? $hash : '', 'to'=>$valid ? hash('sha256',$updated) : '',
             'data'=>base64_encode($updated)];
+    }
+
+    // The source digest has already been checked against the approved RE2 manifests.
+    // Only PHP files have inventory entries. Preserve the installed package subset.
+    private function updatedInventory(string $data): string {
+        $info = json_decode($data, true, 16, JSON_THROW_ON_ERROR);
+        if ($info['version'] !== self::RE2) return '';
+        foreach ($this->patch as $name => $item) {
+            if ($name === self::CSS || $name === self::INVENTORY) continue;
+            if (($info['files'][$name] ?? null) !== $item['from']) return '';
+            $info['files'][$name] = $item['to'];
+        }
+        ksort($info['files'], SORT_STRING);
+        $info['version'] = self::RE3;
+        return json_encode($info, JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE | JSON_THROW_ON_ERROR) . "\n";
     }
 
     private function sql(string $sql) {
@@ -147,6 +158,7 @@ final class Updater {
             $name === self::ARCHIVE => [DIR_STORAGE, 'marketplace/ocn_admin.ocmod.zip'],
             $name === 'system/library/retention_history.php' => [DIR_SYSTEM, 'library/retention_history.php'],
             $name === 'system/library/retention_comparison.php' => [DIR_SYSTEM, 'library/retention_comparison.php'],
+            $name === 'system/library/re_thumbnail.php' => [DIR_SYSTEM, 'library/re_thumbnail.php'],
             $name === 'system/library/re_scheduler.php' => [DIR_SYSTEM, 'library/re_scheduler.php'],
             $name === 'system/library/re_index.php' => [DIR_SYSTEM, 'library/re_index.php'],
             $name === 'system/library/session/re_db.php' => [DIR_SYSTEM, 'library/session/re_db.php'],
@@ -370,6 +382,14 @@ final class Updater {
 
     private function write(array $backup, bool $restore): void {
         $files = $this->files($backup['before']);
+        // On rollback restore the caller before removing its new thumbnail helper.
+        if ($restore && $this->slot === 2) {
+            $helper = array_search('system/library/re_thumbnail.php', $files, true);
+            $caller = array_search('catalog/model/tool/image.php', $files, true);
+            if ($helper !== false && $caller !== false && $helper < $caller) {
+                [$files[$helper], $files[$caller]] = [$files[$caller], $files[$helper]];
+            }
+        }
         // Write the version marker last in both directions.
         foreach ($files as $name) {
             $path = $this->destination($name);
