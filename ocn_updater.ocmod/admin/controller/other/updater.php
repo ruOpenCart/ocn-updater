@@ -66,16 +66,28 @@ class Updater extends \Opencart\System\Engine\Controller {
 		$this->response->setOutput(json_encode(['error'=>$this->language->get('error_removal')]));
 	}
 
-	private function service(): \OcnUpdater\Updater {
-		require_once DIR_EXTENSION . 'ocn_updater/system/library/updater.php';
-
-		return new \OcnUpdater\Updater($this->db, $this->config->get('config_language_admin') === 'ru-ru');
+	// OpenCart registers session close and GC before controllers. On exit its
+	// OPTIMIZE TABLE can implicitly commit an unfinished transaction. Never
+	// share that connection with a package or core write, including on RE2.
+	protected function migrationDb(): object {
+		$config = $this->config;
+		return new \Opencart\System\Library\DB(
+			$config->get('db_engine'), $config->get('db_hostname'), $config->get('db_username'),
+			$config->get('db_password'), $config->get('db_database'), $config->get('db_port'),
+			$config->get('db_ssl_key'), $config->get('db_ssl_cert'), $config->get('db_ssl_ca')
+		);
 	}
 
-	private function components(): \OcnUpdater\Components {
+	private function service(bool $write = false): \OcnUpdater\Updater {
+		require_once DIR_EXTENSION . 'ocn_updater/system/library/updater.php';
+
+		return new \OcnUpdater\Updater($write ? $this->migrationDb() : $this->db, $this->config->get('config_language_admin') === 'ru-ru');
+	}
+
+	private function components(bool $write = false): \OcnUpdater\Components {
 		require_once DIR_EXTENSION . 'ocn_updater/system/library/components.php';
 
-		return new \OcnUpdater\Components($this->db, $this->config->get('config_language_admin') === 'ru-ru');
+		return new \OcnUpdater\Components($write ? $this->migrationDb() : $this->db, $this->config->get('config_language_admin') === 'ru-ru');
 	}
 
 	private function authenticated(): bool {
@@ -410,7 +422,7 @@ class Updater extends \Opencart\System\Engine\Controller {
 		$notice = 'error_confirm';
 		if (($this->request->post['confirm'] ?? null) === '1') {
 			try {
-				$service = $this->service();
+				$service = $this->service(true);
 				if ($action === 'apply') $this->registerGuard();
 				$report = $service->inspect();
 				$notice = 'error_changed';
@@ -457,7 +469,7 @@ class Updater extends \Opencart\System\Engine\Controller {
 		unset($session['ocn_batch_advance']);
 		try {
 			require_once DIR_EXTENSION . 'ocn_updater/system/library/batch.php';
-			$batch = new \OcnUpdater\Batch($this->components());
+			$batch = new \OcnUpdater\Batch($this->components(true));
 			if ($action !== 'cancel' && !$this->canChangePackage('ocn_theme_ai_simple')
 				&& (isset($post['selected']['ocn_theme_ai_simple']) || in_array('ocn_theme_ai_simple', array_column($state['items'] ?? [], 'code'), true))) {
 				throw new \RuntimeException('changed');
@@ -508,7 +520,7 @@ class Updater extends \Opencart\System\Engine\Controller {
 			if (!is_string($code) || ($code === '' && $action !== 'refresh')) {
 				throw new \RuntimeException('changed');
 			}
-			$service = $this->components();
+			$service = $this->components($action !== 'refresh');
 			if ($code !== '') {
 				$rows = array_column($service->listing(), null, 'code');
 				if (!isset($rows[$code]) || ($action !== 'refresh' && !$this->canChangePackage($code))) {

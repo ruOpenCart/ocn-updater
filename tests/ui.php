@@ -104,7 +104,9 @@ foreach (['ru-ru', 'en-gb'] as $locale) {
 			return $this->twig->render('other/updater.twig', $data + $this->labels);
 		}
 	});
-	$controller = new Updater($r);
+	$controller = new class($r) extends Updater {
+		protected function migrationDb(): object { return $this->db; }
+	};
 	$controller->install();
 	checkUI(!$db->calls, 'Direct install must be ignored');
 	$request->get['route'] = 'extension/other.install';
