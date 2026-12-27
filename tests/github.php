@@ -155,4 +155,53 @@ try {
 } finally {
     unlink($path);
 }
-echo "OK: 29 catalog entries, independent GitHub checks, stable releases, rate limits, redirects and verified ZIP staging\n";
+$v2 = 'https://opencart.name/updates/v2.json';
+$code = 'ocn_exchange';
+$entry = function(string $version, ?array $from) use ($catalog, $code) {
+    $row = $catalog[$code];
+    foreach (['url','asset','version'] as $key) $row[$key] = str_replace('1.0.0', $version, $row[$key]);
+    return $row + ['tag'=>'v'.$version, 'from'=>$from];
+};
+$latest = $entry('1.4.0',['1.3.0']);
+$via = $entry('1.3.0',['1.2.0']);
+$index = ['format'=>2,'generated_at'=>gmdate('Y-m-d\TH:i:s\Z'),'packages'=>[$code=>[$latest,$via]]];
+$load = function(array $index) use (&$queue,$v2,$github,$code,$latest) {
+    $queue[] = [$v2,200,json_encode($index)];
+    return $github->path($code,'1.2.0',$latest);
+};
+$route = $load($index);
+check(array_column($route,'version')===['1.3.0','1.4.0'],'Exchange bridge');
+$bad = $index;
+$bad['packages'][$code][1]['php']='99.0';
+fails('incompatible',fn()=>$load($bad));
+foreach ([[$latest], [$latest,$entry('1.3.0',['1.4.0'])], [$latest,$entry('1.3.0',null)]] as $list) {
+    $bad = $index;
+    $bad['packages'][$code]=$list;
+    fails('incompatible',fn()=>$load($bad));
+}
+foreach (['url','asset','sha256','tag'] as $k) {
+    $bad=$index;
+    $bad['packages'][$code][1][$k]='bad';
+    fails('unverified',fn()=>$load($bad));
+}
+$bad=$index;
+$bad['packages'][$code][0]['sha256']=str_repeat('b',64);
+fails('unverified',fn()=>$load($bad));
+$bad=$index;
+$bad['generated_at']='2020-01-01T00:00:00Z';
+fails('unverified',fn()=>$load($bad));
+$queue[]=[$v2,404];
+fails('network',fn()=>$github->path($code,'1.2.0',$latest));
+$tagApi='https://api.github.com/repos/ruOpenCart/ocn-exchange/releases/tags/v1.3.0';
+$queue[]=[$tagApi,200,json_encode($release)];
+fails('missing',fn()=>$github->direct($code,'1.3.0'));
+$release['tag_name']='v1.3.0';
+$release['assets']=[['name'=>'ocn_exchange.ocmod.zip','browser_download_url'=>$via['asset']]+$metadata];
+$queue[]=[$tagApi,200,json_encode($release)];
+$queue[]=[$via['asset'],200,$zip];
+$tmp=tempnam(sys_get_temp_dir(),'ocn-tag-');
+try {
+    $github->download($code,$route[0],$tmp,true);
+    check(!$queue && file_get_contents($tmp)===$zip,'Pinned tag ZIP');
+} finally { unlink($tmp); }
+echo "OK: v1 and v2, Exchange route, missing bridges, independent GitHub checks, stable releases, rate limits, redirects and verified ZIP staging\n";

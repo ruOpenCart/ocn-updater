@@ -20,6 +20,7 @@ final class Github {
     private const MAX_ZIP = 67108864;
     private const MAX_JSON = 2097152;
     private const CATALOG = 'https://opencart.name/updates/v1.json';
+    private const INDEX = 'https://opencart.name/updates/v2.json';
     private ?array $packages = null;
     private bool $limited = false;
 
@@ -35,17 +36,7 @@ final class Github {
     /** One anonymous request, without a list of installed extensions. */
     public function catalog(): array {
         if ($this->packages !== null) return $this->packages;
-        try {
-            $data = json_decode($this->request(self::CATALOG), true, 12, JSON_THROW_ON_ERROR);
-        } catch (\Throwable $e) {
-            throw new \RuntimeException('network', 0, $e);
-        }
-        $at = $data['generated_at'] ?? '';
-        $stamp = is_string($at) ? strtotime($at) : false;
-        if (($data['format'] ?? null) !== 1 || !$stamp || gmdate('Y-m-d\TH:i:s\Z', $stamp) !== $at
-            || $stamp > time() + 600 || $stamp < time() - 172800 || !is_array($data['packages'] ?? null)) {
-            throw new \RuntimeException('unverified');
-        }
+        $data = $this->document(self::CATALOG, 1);
         $packages = [];
         foreach ($this->sources() as $key) {
             $r = $data['packages'][$key] ?? null;
@@ -53,15 +44,85 @@ final class Github {
                 $packages[$key] = ['error'=>$r['error']];
                 continue;
             }
-            if (!is_string($r['version'] ?? null) || !is_string($r['sha256'] ?? null)
-                || !preg_match('/^[a-f0-9]{64}$/D', $r['sha256'])) throw new \RuntimeException('unverified');
-            $source = $this->coordinates($key, $r['version']);
-            if (($r['url'] ?? '') !== $source['url'] || ($r['asset'] ?? '') !== $source['asset']) {
-                throw new \RuntimeException('unverified');
-            }
-            $packages[$key] = ['version'=>$r['version'], 'url'=>$source['url'], 'asset'=>$source['asset'], 'sha256'=>$r['sha256']];
+            $packages[$key] = $this->release($key, $r);
         }
         return $this->packages = $packages;
+    }
+
+    private function document(string $url, int $format): array {
+        try {
+            $data = json_decode($this->request($url), true, 12, JSON_THROW_ON_ERROR);
+        } catch (\Throwable $e) {
+            throw new \RuntimeException('network', 0, $e);
+        }
+        $at = $data['generated_at'] ?? '';
+        $stamp = is_string($at) ? strtotime($at) : false;
+        if (($data['format'] ?? null) !== $format || !$stamp || gmdate('Y-m-d\TH:i:s\Z', $stamp) !== $at
+            || $stamp > time() + 600 || $stamp < time() - 172800 || !is_array($data['packages'] ?? null)) {
+            throw new \RuntimeException('unverified');
+        }
+        return $data;
+    }
+
+    private function release(string $key, mixed $r): array {
+        if (!is_string($r['version'] ?? null) || !is_string($r['sha256'] ?? null)
+            || !preg_match('/^[a-f0-9]{64}$/D', $r['sha256'])) throw new \RuntimeException('unverified');
+        $source = $this->coordinates($key, $r['version']);
+        if (($r['url'] ?? '') !== $source['url'] || ($r['asset'] ?? '') !== $source['asset']) {
+            throw new \RuntimeException('unverified');
+        }
+        return ['version'=>$r['version'], 'url'=>$source['url'], 'asset'=>$source['asset'], 'sha256'=>$r['sha256']];
+    }
+
+    /** v1 remains sufficient for direct upgrades. Fetch v2 only if the verified ZIP requires a bridge. */
+    public function path(string $code, string $current, array $latest): array {
+        if (in_array($code, ['re','ocn_backup','ocn_updater'], true)) throw new \RuntimeException('incompatible');
+        $rows = $this->document(self::INDEX, 2)['packages'][$code] ?? null;
+        if (!is_array($rows) || !array_is_list($rows) || !$rows || count($rows) > 256) {
+            throw new \RuntimeException('incompatible');
+        }
+        $core = defined('VERSION') ? VERSION : '4.1.0.4';
+        $versions = [];
+        foreach ($rows as $r) {
+            $release = $this->release($code, $r);
+            $version = $release['version'];
+            if (isset($versions[$version]) || $this->coordinates($code, $version)['tag'] !== ($r['tag'] ?? null)
+                || !array_key_exists('from', $r) || ($r['from'] !== null
+                    && (!is_array($r['from']) || !array_is_list($r['from']) || count($r['from']) > 256))) {
+                throw new \RuntimeException('unverified');
+            }
+            $versions[$version] = $release + ['from'=>$r['from'], 'compatible'=>true];
+            foreach (['php'=>PHP_VERSION, 'opencart'=>$core] as $field=>$installed) {
+                if (!isset($r[$field])) continue;
+                if (!is_string($r[$field]) || !preg_match('/^\d+(?:\.\d+){1,3}$/D', $r[$field])) throw new \RuntimeException('unverified');
+                if (version_compare($installed, $r[$field], '<')) $versions[$version]['compatible'] = false;
+            }
+        }
+        $goal = $latest['version'];
+        if (!isset($versions[$goal]) || $this->release($code, $versions[$goal]) !== $this->release($code, $latest)) {
+            throw new \RuntimeException('unverified');
+        }
+        // Breadth first, preferring the newest compatible bridge for equal-length paths.
+        $queue = [[$goal, []]];
+        $seen = [$goal=>true];
+        while ($queue) {
+            [$target, $suffix] = array_shift($queue);
+            $entry = $versions[$target];
+            if (!$entry['compatible'] || count($suffix) >= 8) continue;
+            $path = [$this->release($code, $entry), ...$suffix];
+            $from = $entry['from'] ?? [];
+            foreach ($from as $v) if (!is_string($v) || strlen($v) > 64) throw new \RuntimeException('unverified');
+            usort($from, static fn($a,$b) => version_compare($b,$a));
+            foreach ($from as $v) {
+                if (version_compare($v, $target, '>=') || version_compare($v, $current, '<')) continue;
+                if ($v === $current) return $path;
+                if (!isset($seen[$v]) && isset($versions[$v])) {
+                    $seen[$v] = true;
+                    $queue[] = [$v, $path];
+                }
+            }
+        }
+        throw new \RuntimeException('incompatible');
     }
 
     public function latest(string $code): array {
@@ -96,12 +157,13 @@ final class Github {
     }
 
     /** @return array{version:string,url:string,asset:string,sha256:string} */
-    public function direct(string $code): array {
+    public function direct(string $code, ?string $pinned = null): array {
         $repo = $this->repository($code);
         if ($this->limited) {
             throw new \RuntimeException('rate_limit');
         }
-        $body = $this->request("https://api.github.com/repos/ruOpenCart/$repo/releases/latest");
+        $endpoint = $pinned === null ? 'latest' : 'tags/' . $this->coordinates($code, $pinned)['tag'];
+        $body = $this->request("https://api.github.com/repos/ruOpenCart/$repo/releases/" . $endpoint);
         $release = json_decode($body, true, 32);
         if (!is_array($release) || !is_string($release['tag_name'] ?? null)) {
             throw new \RuntimeException('network');
@@ -109,7 +171,7 @@ final class Github {
         $tag = $release['tag_name'];
         $version = str_starts_with($tag, 'v') ? substr($tag, 1) : $tag;
         $source = $this->coordinates($code, $version);
-        if (($release['draft'] ?? null) !== false || ($release['prerelease'] ?? null) !== false ||
+        if (($pinned !== null && $pinned !== $version) || ($release['draft'] ?? null) !== false || ($release['prerelease'] ?? null) !== false ||
             $tag !== $source['tag'] || !is_array($release['assets'] ?? null)) {
             throw new \RuntimeException('missing');
         }
@@ -128,7 +190,7 @@ final class Github {
     }
 
     /** $release must come from latest() or its server-side cache. $path is an empty tempnam file. */
-    public function download(string $code, array $release, string $path): void {
+    public function download(string $code, array $release, string $path, bool $intermediate = false): void {
         $source = $this->coordinates($code, is_string($release['version'] ?? null) ? $release['version'] : '');
         if (($release['url'] ?? null) !== $source['url'] || ($release['asset'] ?? null) !== $source['asset'] ||
             !is_string($release['sha256'] ?? null) || !preg_match('/^[a-f0-9]{64}$/D', $release['sha256'])) {
@@ -143,7 +205,7 @@ final class Github {
             }
             try {
                 // A compromised or stale catalog must never authorize an installation.
-                $verified = $this->direct($code);
+                $verified = $this->direct($code, $intermediate ? $release['version'] : null);
                 if ($verified['version'] !== $release['version'] || !hash_equals($verified['sha256'], $release['sha256'])) {
                     throw new \RuntimeException('unverified');
                 }
@@ -181,7 +243,7 @@ final class Github {
             $failed = false;
             $options = [
                 CURLOPT_USERAGENT => 'OCN-Updater',
-                CURLOPT_HTTPHEADER => ['Accept: ' . ($file ? 'application/octet-stream' : ($url === self::CATALOG ? 'application/json' : 'application/vnd.github+json'))],
+                CURLOPT_HTTPHEADER => ['Accept: ' . ($file ? 'application/octet-stream' : (in_array($url, [self::CATALOG,self::INDEX], true) ? 'application/json' : 'application/vnd.github+json'))],
                 CURLOPT_CONNECTTIMEOUT => 5,
                 CURLOPT_TIMEOUT => $file ? 90 : 12,
                 CURLOPT_FOLLOWLOCATION => false,
