@@ -385,7 +385,17 @@ final class Components {
         (new Schema($this->db))->apply($j['schema'] ?? [], $j['undo'] || $cancel, $resume || $cancel);
         $this->query('START TRANSACTION');
         try {
-            $this->sync($j, $old, $new, !$cancel);
+            // A shutdown callback on the same DB connection can implicitly commit
+            // registry writes (e.g. OPTIMIZE TABLE) before the pending slot is retired.
+            // Verify the complete opposite tree of DB paths and XML in that case.
+            if (($cancel || $resume) && $this->registry($code) == $j[$j['undo'] ? 'old' : 'new']) {
+                $committed = $j;
+                $committed['undo'] = !$j['undo'];
+                // Abort a committed update, or finish an already committed rollback.
+                $this->sync($committed, $old, $new, $cancel);
+            } else {
+                $this->sync($j, $old, $new, !$cancel);
+            }
             Tree::apply($j, $old, $new, $cancel || $j['undo']);
             Ocmod::apply($j, $old, $new, $cancel || $j['undo']);
             $this->maintenance($j['maintenance']);
