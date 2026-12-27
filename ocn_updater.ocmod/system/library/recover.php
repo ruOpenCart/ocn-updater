@@ -6,7 +6,8 @@ if (PHP_SAPI !== 'cli') {
     http_response_code(404);
     exit;
 }
-if ($argc !== 2 || $argv[1] !== '--tested-backup-and-confirm-recovery') {
+$core = $argc === 2 && $argv[1] === '--tested-backup-and-confirm-core-recovery';
+if (!$core && ($argc !== 2 || $argv[1] !== '--tested-backup-and-confirm-recovery')) {
     fwrite(STDERR, <<<'HELP'
 Recovery replaces Updater files and its registry. First test on a test store and keep an independent backup.
 You use this software at your own risk. The author accepts no liability whatsoever.
@@ -15,6 +16,9 @@ You use this software at your own risk. The author accepts no liability whatsoev
 Run from the store root only after verifying a separate ZIP outside the site and accepting the risks.
 Из корня магазина после проверки отдельного ZIP вне сайта и подтверждения рисков выполните
 php /trusted/ocn_updater/system/library/recover.php --tested-backup-and-confirm-recovery
+For interrupted RE file updates only, run from the admin directory. This restores the old core files and migration records.
+Только для прерванного перехода RE запустите из каталога админки. Будут возвращены файлы ядра и записи перехода.
+php /trusted/ocn_updater/system/library/recover.php --tested-backup-and-confirm-core-recovery
 
 HELP);
     exit(2);
@@ -27,7 +31,8 @@ try {
         throw new RuntimeException('invalid location');
     }
     require $root . '/config.php';
-    if (DB_DRIVER !== 'mysqli' || realpath(DIR_OPENCART) !== $root
+    if (DB_DRIVER !== 'mysqli' || realpath($core ? DIR_APPLICATION : DIR_OPENCART) !== $root
+        || str_starts_with(strtolower(__FILE__), strtolower(realpath(DIR_OPENCART) . DIRECTORY_SEPARATOR))
         || realpath(DIR_EXTENSION . 'ocn_updater/system/library') === __DIR__) {
         throw new RuntimeException('invalid configuration');
     }
@@ -36,6 +41,25 @@ try {
     require __DIR__ . '/components.php';
     $db = new \Opencart\System\Library\DB(DB_DRIVER, DB_HOSTNAME, DB_USERNAME, DB_PASSWORD, DB_DATABASE, (string)DB_PORT,
         defined('DB_SSL_KEY') ? DB_SSL_KEY : '', defined('DB_SSL_CERT') ? DB_SSL_CERT : '', defined('DB_SSL_CA') ? DB_SSL_CA : '');
+    if ($core) {
+        // Read only the two version declarations. Do not bootstrap a half-updated store.
+        foreach (['VERSION'=>'index.php', 'OCN_RE_VERSION'=>DIR_SYSTEM.'startup.php'] as $key=>$file) {
+            if (!preg_match("~^define\\('$key', '([0-9.RE]+)'\\);~m",file_get_contents($file),$match)) {
+                throw new RuntimeException('Unrecognized store');
+            }
+            define($key,$match[1]);
+        }
+        require_once __DIR__.'/updater.php';
+        $updater = new \OcnUpdater\Updater($db,false);
+        $report = $updater->inspect();
+        if ($report['state'] !== 'recovery' || !$report['can_rollback']) {
+            fwrite(STDERR,"No safe pending RE recovery. Нет доступного прерванного перехода RE.\n");
+            exit(3);
+        }
+        $updater->recoverInterrupted();
+        echo "RE restored. Restart PHP workers. RE восстановлена. Перезапустите обработчики PHP.\n";
+        exit(0);
+    }
     $service = new \OcnUpdater\Components($db);
     $row = array_column($service->listing(), null, 'code')['ocn_updater'] ?? [];
     if (($row['state'] ?? '') !== 'recovery' || !$row['can_restore']) {

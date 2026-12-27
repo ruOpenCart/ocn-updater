@@ -3,10 +3,17 @@ declare(strict_types=1);
 
 namespace OcnUpdater;
 
-/** Offline, one-step release migration. Only the package owns the patch and destination list. */
+/** One offline release migration per confirmation. Only the package owns the patch and destination list. */
 final class Updater {
-    private const FROM = '4.1.0.4.RE1';
-    private const TO = '4.1.0.4.RE2';
+    private const RE1 = '4.1.0.4.RE1';
+    private const RE2 = '4.1.0.4.RE2';
+    private const RE3 = '4.1.0.4.RE3';
+    private const CSS = 'catalog/view/stylesheet/stylesheet.css';
+    private const INVENTORY = 'system/ocn-integrity.json';
+    private string $from = self::RE1;
+    private string $to = self::RE2;
+    private int $slot = 1;
+    private bool $previous = false;
     public const ADMIN_TARGET = '1.1.0';
     private const ARCHIVE = 'system/storage/marketplace/ocn_admin.ocmod.zip';
     // Files outside admin/, image/ and extension/ are allowed one by one.
@@ -34,6 +41,65 @@ final class Updater {
         $this->lock = hash('sha256', DB_DATABASE . ':' . $this->table);
     }
 
+    // Always choose the interrupted operation before looking at the version marker.
+    // The marker can already have changed when the final COMMIT was interrupted.
+    private function selectStep(): void {
+        $edition = defined('OCN_RE_VERSION') ? OCN_RE_VERSION : '';
+        if (!in_array($edition, [self::RE2,self::RE3], true)) return;
+        $pending = $this->sql("SELECT id FROM $this->table WHERE phase IN ('applying','undoing')")->rows;
+        if (count($pending) > 1) throw new \RuntimeException('Ambiguous recovery');
+        $pendingId = (int)($pending[0]['id'] ?? 0);
+        if ($this->previous) {
+            if ($edition !== self::RE2 || $pendingId ||
+                $this->sql("SELECT id FROM $this->table WHERE id=2 AND phase<>'rolled_back'")->row) {
+                throw new \RuntimeException('Restore RE2 first');
+            }
+            return;
+        }
+        if ($pendingId === 1) return;
+        $this->slot = 2;
+        $this->from = self::RE2;
+        $this->to = self::RE3;
+        $bridge = require __DIR__.'/patch3.php';
+        if ($bridge['from'] !== $this->from || $bridge['to'] !== $this->to || $bridge['admin'] !== self::ADMIN_TARGET) {
+            throw new \RuntimeException('Unknown migration');
+        }
+        $this->patch = $bridge['files'];
+        $this->patch[self::INVENTORY] = [];
+        // Keep startup.php last. The journal owns the original, including pre-applied mobile CSS.
+        $start = $this->patch['system/startup.php'];
+        unset($this->patch['system/startup.php']);
+        $this->patch['system/startup.php'] = $start;
+        $row = $this->sql("SELECT snapshot,checksum FROM $this->table WHERE id=2 AND phase<>'rolled_back'")->row;
+        $source = [];
+        if ($row) {
+            if (!hash_equals($row['checksum'], hash('sha256', $row['snapshot']))) throw new \RuntimeException('Backup damaged');
+            $source = json_decode($row['snapshot'], true, 16, JSON_THROW_ON_ERROR)['files'];
+        }
+        $css = &$this->patch[self::CSS];
+        $cssHash = $row ? hash('sha256',base64_decode($source[self::CSS],true)) : $this->digest($this->destination(self::CSS));
+        if ($cssHash === $css['to']) $css['from'] = $cssHash;
+        // Preserve the installed package inventory. A store upgraded from RE1 has a
+        // smaller inventory than a clean RE2. Never re-baseline an arbitrary manifest.
+        $file = $this->destination(self::INVENTORY);
+        $data = $row ? base64_decode($source[self::INVENTORY],true) :
+            (is_file($file) && filesize($file) <= 4194304 ? file_get_contents($file) : '');
+        $hash = hash('sha256', $data);
+        $current = !$row && $edition === self::RE3;
+        if ($current) {
+            $info = json_decode($data,true);
+            $valid = ($info['version'] ?? '') === self::RE3 && ($info['files']['system/startup.php'] ?? '') === $start['to'];
+            $updated = $data;
+        } else {
+            $valid = in_array($hash,$bridge['manifests'],true);
+            $updated = str_replace(['"version":"'.self::RE2.'"','"system/startup.php":"'.$start['from'].'"'],
+                ['"version":"'.self::RE3.'"','"system/startup.php":"'.$start['to'].'"'],$data,$changes);
+            $valid = $valid && $changes === 2;
+        }
+        $this->patch[self::INVENTORY] = ['from'=>$valid ? $hash : '', 'to'=>$valid ? hash('sha256',$updated) : '',
+            'data'=>base64_encode($updated)];
+    }
+
     private function sql(string $sql) {
         return $this->db->query($sql);
     }
@@ -54,7 +120,7 @@ final class Updater {
     }
 
     private function journal(): array {
-        $row = $this->sql("SELECT * FROM `$this->table` WHERE id=1")->row;
+        $row = $this->sql("SELECT * FROM `$this->table` WHERE id=$this->slot")->row;
         if (!$row) return [];
         if (!hash_equals($row['checksum'], hash('sha256', $row['snapshot']))) throw new \RuntimeException('Backup damaged');
         $backup = json_decode($row['snapshot'], true, 16, JSON_THROW_ON_ERROR);
@@ -81,7 +147,7 @@ final class Updater {
             $name === 'system/library/re_scheduler.php' => [DIR_SYSTEM, 'library/re_scheduler.php'],
             $name === 'system/library/re_index.php' => [DIR_SYSTEM, 'library/re_index.php'],
             $name === 'system/library/session/re_db.php' => [DIR_SYSTEM, 'library/session/re_db.php'],
-            in_array($name, self::CORE, true) => [DIR_OPENCART, $name],
+            $name === self::CSS, in_array($name, self::CORE, true) => [DIR_OPENCART, $name],
             $name === 'system/library/cart/cart.php' => [DIR_SYSTEM, 'library/cart/cart.php'],
             $name === 'system/ocn-integrity.json' => [DIR_SYSTEM, 'ocn-integrity.json'],
             $name === 'system/startup.php' => [DIR_SYSTEM, 'startup.php'],
@@ -126,6 +192,9 @@ final class Updater {
     private function records(bool $lock = false): array {
         $p = DB_PREFIX;
         $suffix = $lock ? ' FOR UPDATE' : '';
+        if ($this->slot === 2) {
+            return ['admin'=>$this->sql("SELECT extension_install_id,version,status FROM {$p}extension_install WHERE code='ocn_admin'" . $suffix)->rows];
+        }
         $codes = implode(',', array_map([$this, 'quote'], array_column(self::RETENTION_EVENTS, 0)));
         $actions = implode(',', array_map([$this, 'quote'], array_column(self::RETENTION_EVENTS, 3)));
         $out = [];
@@ -181,18 +250,19 @@ final class Updater {
         $check = static function(string $label, bool $ok, string $detail) use (&$checks): void {
             $checks[] = compact('label', 'ok', 'detail');
         };
+        $this->selectStep();
         $j = $this->journal();
         $phase = $j['phase'] ?? '';
         $undo = $phase === 'applied';
         $recovery = in_array($phase, ['applying','undoing'], true);
         $edition = defined('OCN_RE_VERSION') ? OCN_RE_VERSION : '';
         $current = $edition ?: VERSION;
-        $target = self::TO;
-        $atTarget = !$undo && !$recovery && $edition === self::TO;
+        $target = $this->to;
+        $atTarget = !$undo && !$recovery && $edition === $this->to;
         $components = $this->sql("SELECT code,version FROM {$p}extension_install WHERE LEFT(code,4)='ocn_' ORDER BY code")->rows;
         $db = $this->records();
         $files = $this->files($j['before'] ?? $db);
-        $check('OpenCart', VERSION === '4.1.0.4' && ($recovery ? in_array($edition,[self::FROM,self::TO],true) : $edition === ($undo || $atTarget ? self::TO : self::FROM)), $current);
+        $check('OpenCart', VERSION === '4.1.0.4' && ($recovery ? in_array($edition,[$this->from,$this->to],true) : $edition === ($undo || $atTarget ? $this->to : $this->from)), $current);
         $check('PHP', PHP_VERSION_ID >= 80100 && (!ini_get('opcache.enable') || ini_get('opcache.validate_timestamps') || function_exists('opcache_invalidate')), PHP_VERSION);
         $names = array_map(fn($name) => $this->quote($p . $name), ['event','extension','extension_path','extension_install','setting','ocn_updater']);
         $count = $this->sql("SELECT COUNT(*) AS n FROM information_schema.TABLES WHERE TABLE_SCHEMA=DATABASE() AND ENGINE='InnoDB' AND TABLE_NAME IN (" . implode(',', $names) . ")")->row['n'];
@@ -201,11 +271,13 @@ final class Updater {
         $expected = $undo || $phase === 'undoing' ? ($j['after'] ?? []) : ($j['before'] ?? []);
         if ($undo || $recovery) {
             $safe = $this->matches($db, $expected);
+        } elseif ($this->slot === 2) {
+            $safe = count($db['admin']) === 1 && $db['admin'][0]['version'] === self::ADMIN_TARGET;
         } else {
             $safe = count($db['admin']) === 1 && $db['admin'][0]['version'] === ($atTarget ? self::ADMIN_TARGET : '1.0.0')
                 && (!$db['active'] || $db['admin'][0]['status']) && ($atTarget || (!$db['events'] && !$db['paths']));
         }
-        if (!$undo && !$recovery && !$atTarget) {
+        if ($this->slot === 1 && !$undo && !$recovery && !$atTarget) {
             $index = $this->categoryIndex()->state();
             $check('category_path(path_id)', $index !== 'conflict', match ($index) {
                 'missing' => $this->t('Будет создан индекс. Требуется право ALTER.', 'Will add an index. ALTER privilege required.'),
@@ -249,6 +321,9 @@ final class Updater {
         $ok = !in_array(false, array_column($checks,'ok'), true);
         $state = $recovery ? 'recovery' : (!$ok ? 'blocked' : ($undo ? 'applied' : ($atTarget ? 'current' : ($phase ?: 'ready'))));
         return compact('current','target','state','checks','files','components') + [
+            'from'=>$this->from, 'previous'=>self::RE1,
+            'can_previous'=>$this->slot === 2 && $edition === self::RE2 && !$undo && !$recovery
+                && (bool)$this->sql("SELECT id FROM $this->table WHERE id=1 AND phase='applied'")->row,
             'backup'=>$j['created'] ?? '', 'can_apply'=>$ok && !$undo && !$recovery && !$atTarget,
             'can_rollback'=>$ok && ($undo || $recovery)
         ];
@@ -271,7 +346,7 @@ final class Updater {
         $created = $backup['created'] ?? gmdate('Y-m-d H:i:s');
         unset($backup['created']);
         $bytes = json_encode($backup, JSON_THROW_ON_ERROR | JSON_UNESCAPED_SLASHES);
-        $this->sql("REPLACE INTO `$this->table` (id,phase,created,snapshot,checksum) VALUES(1," .
+        $this->sql("REPLACE INTO `$this->table` (id,phase,created,snapshot,checksum) VALUES($this->slot," .
             $this->quote($phase) . ',' . $this->quote($created) . ',' . $this->quote($bytes) . ',' . $this->quote(hash('sha256',$bytes)) . ')');
         if ($this->journal()['phase'] !== $phase) throw new \RuntimeException('Backup verification failed');
     }
@@ -287,7 +362,7 @@ final class Updater {
             $copy[$name] = $bytes === null ? null : base64_encode($bytes);
         }
         return ['patch'=>$this->patchId(),'before'=>$before,'files'=>$copy,
-            'create_js_dir'=>!is_dir(dirname($this->destination(self::RETENTION_JS)))];
+            'create_js_dir'=>$this->slot === 1 && !is_dir(dirname($this->destination(self::RETENTION_JS)))];
     }
 
     private function write(array $backup, bool $restore): void {
@@ -382,32 +457,60 @@ final class Updater {
     }
 
     public function apply(): void {
+        $this->selectStep();
         require_once __DIR__ . '/activity.php';
-        (new Activity($this->db))->track('apply', 're', self::FROM, self::TO, fn() => $this->run(false));
+        (new Activity($this->db))->track('apply', 're', $this->from, $this->to, fn() => $this->run(false));
     }
 
     public function rollback(): void {
+        $this->selectStep();
         require_once __DIR__ . '/activity.php';
-        (new Activity($this->db))->track('rollback', 're', self::TO, self::FROM, fn() => $this->run(true));
+        (new Activity($this->db))->track('rollback', 're', $this->to, $this->from, fn() => $this->run(true));
     }
 
-    private function run(bool $undo): void {
+    public function rollbackPrevious(): void {
+        $old = new self($this->db, $this->ru);
+        $old->previous = true;
+        $old->rollback();
+    }
+
+    public function recoverInterrupted(): void {
+        $this->selectStep();
+        require_once __DIR__ . '/activity.php';
+        (new Activity($this->db))->track('rollback', 're', $this->to, $this->from, fn() => $this->run(true,true));
+    }
+
+    private function run(bool $undo, bool $interruptedOnly = false): void {
         if ((int)$this->sql("SELECT GET_LOCK('$this->lock',0) AS acquired")->row['acquired'] !== 1) {
             throw new \RuntimeException('Update in progress');
         }
+        $jobs = [];
         try {
             $abort = ignore_user_abort(true);
+            // Match ReScheduler::locked, including manually run jobs. Never wait for
+            // a worker which could itself be waiting for the Updater lock.
+            if ($this->slot === 2) {
+                foreach ($this->sql("SELECT cron_id FROM " . DB_PREFIX . "cron ORDER BY cron_id")->rows as $row) {
+                    $key = 're.cron.' . substr(hash('sha256',DB_DATABASE.'/'.DB_PREFIX.'/'.(int)$row['cron_id']),0,48);
+                    if ((int)$this->sql("SELECT GET_LOCK('$key',0) AS acquired")->row['acquired'] !== 1) {
+                        throw new \RuntimeException('Cron job in progress');
+                    }
+                    $jobs[] = $key;
+                }
+            }
             $prefix = DB_PREFIX;
             if ($this->sql("SELECT 1 FROM information_schema.tables WHERE table_schema=DATABASE() AND table_name='{$prefix}ocn_snapshots'")->row
                 && $this->sql("SELECT 1 FROM {$prefix}ocn_snapshots WHERE slot='pending'")->row) {
                 throw new \RuntimeException('Restore the interrupted package first');
             }
             $this->sql('START TRANSACTION');
+            $this->selectStep();
             $before = $this->records(true);
             $report = $this->inspect();
+            if ($interruptedOnly && $report['state'] !== 'recovery') throw new \RuntimeException('Recovery no longer needed');
             if (!$report[$undo ? 'can_rollback' : 'can_apply']) throw new \RuntimeException('Preflight failed');
             $j = $undo ? $this->journal() : $this->snapshot($before);
-            if (!$undo) {
+            if (!$undo && $this->slot === 1) {
                 if ($this->performanceSettings(true)) throw new \RuntimeException('Performance setting conflict');
                 if ($this->categoryIndex()->state() === 'missing') $j['path_index'] = bin2hex(random_bytes(16));
             }
@@ -420,15 +523,15 @@ final class Updater {
             // marker to identify the exact key even if the ALTER response was lost.
             if (isset($j['path_index'])) $this->categoryIndex()->set(!$undo, $j['path_index']);
             $this->sql('START TRANSACTION');
-            if (!$undo && $this->performanceSettings(true)) throw new \RuntimeException('Performance setting conflict');
+            if (!$undo && $this->slot === 1 && $this->performanceSettings(true)) throw new \RuntimeException('Performance setting conflict');
             if ($this->records(true) !== $before) throw new \RuntimeException('Registration changed');
             $this->maintenance($j['maintenance']);
             $this->write($j, $undo);
             if ($undo) {
-                if ($phase === 'undoing') $this->reverse($j);
+                if ($this->slot === 1 && $phase === 'undoing') $this->reverse($j);
                 $this->save('rolled_back', $j);
             } else {
-                $this->migrate($before);
+                if ($this->slot === 1) $this->migrate($before);
                 $j['after'] = $this->records();
                 $this->save('applied', $j);
             }
@@ -453,6 +556,7 @@ final class Updater {
             throw $error;
         } finally {
             if (isset($abort)) ignore_user_abort((bool)$abort);
+            foreach ($jobs as $key) $this->sql("SELECT RELEASE_LOCK('$key')");
             $this->sql("SELECT RELEASE_LOCK('$this->lock')");
         }
     }
