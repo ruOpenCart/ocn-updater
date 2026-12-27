@@ -7,6 +7,8 @@ use OcnUpdater\Package;
 if (PHP_SAPI !== 'cli') exit;
 require dirname(__DIR__) . '/ocn_updater.ocmod/system/library/package.php';
 
+require dirname(__DIR__) . '/ocn_updater.ocmod/system/library/github.php';
+
 function ensurePackage(bool $ok, string $what): void {
     if (!$ok) throw new LogicException($what);
 }
@@ -79,6 +81,32 @@ try {
     ftruncate($fp, 8 * 1024 * 1024 + 1);
     fclose($fp);
     invalidPackage($path, 'unverified');
+
+    // Catalog entries must have a concrete package layout. The RE core is a separate archive.
+    $codes = array_values(array_diff((new OcnUpdater\Github())->sources(), ['re']));
+    $routes = (new ReflectionClass(Package::class))->getConstant('ROUTES');
+    $accepted = array_map(static fn(string $name): string => 'ocn_' . $name, array_keys($routes));
+    sort($codes);
+    sort($accepted);
+    ensurePackage($accepted === $codes, 'Package routes differ from catalog sources');
+    foreach (['bundles', 'gifts', 'price_drop', 'recent', 'related', 'callback', 'contacts', 'stories', 'timer'] as $name) {
+        $code = 'ocn_' . $name;
+        $route = match ($name) {
+            'bundles', 'gifts' => 'total/' . $code,
+            'price_drop' => 'other/price_drop',
+            default => 'module/' . $code
+        };
+        $fixture = ['install.json' => json_encode(['code' => $code] + $meta)];
+        foreach ($files as $file => $content) {
+            if ($file !== 'install.json') $fixture[str_replace('module/benefits', $route, $file)] = $content;
+        }
+        writePackage($path, $fixture);
+        ensurePackage((new Package($path, $code, '1.0.0'))->files === $fixture, $code);
+        unset($fixture["admin/controller/$route.php"]);
+        $fixture["admin/controller/module/$name.php"] = $php;
+        writePackage($path, $fixture);
+        invalidPackage($path, 'unverified', $code);
+    }
 
     $build = dirname(__DIR__, 2) . '/re/build/';
     $dirs = array_slice($argv, 1) ?: [$build . 're-fix-4360/upload/system/storage/marketplace', $build . 'github-qa-old'];

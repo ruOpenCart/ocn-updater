@@ -11,6 +11,9 @@ final class Package {
 
     private const ROUTES = [
         'backup' => 'module/backup', 'admin' => 'other/admin', 'benefits' => 'module/benefits', 'captcha_yandex' => 'captcha/yandex',
+        'bundles' => 'total/ocn_bundles', 'gifts' => 'total/ocn_gifts', 'price_drop' => 'other/price_drop',
+        'recent' => 'module/ocn_recent', 'related' => 'module/ocn_related', 'callback' => 'module/ocn_callback',
+        'contacts' => 'module/ocn_contacts', 'stories' => 'module/ocn_stories', 'timer' => 'module/ocn_timer',
         'cdek' => 'shipping/cdek', 'collections' => 'module/collections', 'currency_cbr' => 'currency/cbr',
         'exchange' => 'module/exchange', 'feedback' => 'module/feedback', 'filters' => 'module/filters',
         'footer' => 'module/footer', 'language_russian' => 'language/russian', 'menu_builder' => 'module/menu_builder',

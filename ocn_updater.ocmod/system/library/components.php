@@ -448,13 +448,19 @@ final class Components {
             $bridges = array_column($this->query("SELECT id,phase FROM {$this->p}ocn_updater WHERE id IN (1,2)
                 AND phase IN ('applying','undoing','applied')")->rows, 'phase', 'id');
             if (array_intersect($bridges, ['applying','undoing'])) throw new Failure('busy');
-            if ($bridges && $code === 'ocn_admin') throw new Failure('conflict');
+            // The first bridge owns Admin files. The second only records its version.
+            // Preserve a single reversible step back to the recorded 1.1.0.
+            if ($bridges && $code === 'ocn_admin' && !isset($bridges[2])) throw new Failure('conflict');
             $temp = tempnam(sys_get_temp_dir(), 'ocn');
             if (!$temp) throw new Failure('backup');
             $pending = $row['state'] === 'recovery';
             $next = [];
             $j = $pending ? $this->snapshot($code, 'pending') : $this->prepare($code, $undo, $temp, $revision, $next);
             [$old,$new] = $this->unpack($j, $temp);
+            if ($bridges && $code === 'ocn_admin' && (
+                !defined('OCN_RE_VERSION') || OCN_RE_VERSION !== '4.1.0.4.RE3' ||
+                $old->meta['version'] !== '1.1.0' || $new->meta['version'] !== '1.2.0' || $next
+            )) throw new Failure('conflict');
             if ($code === 'ocn_updater') {
                 Package::selfTransition($old, $new, isset($bridges[1]), isset($bridges[2]));
                 if (($j['schema'] ?? []) !== [] || !preg_match('/^[a-f0-9]{32}$/D', $j['write_id'] ?? '')) throw new Failure('backup');
