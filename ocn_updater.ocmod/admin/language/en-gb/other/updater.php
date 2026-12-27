@@ -105,6 +105,8 @@ $_['error_confirm'] = 'Select the confirmation checkbox to continue.';
 $_['error_changed'] = 'Store state changed or this operation is unavailable. Review the new report and run the checks again.';
 $_['error_apply'] = 'Could not complete the update. Check the store and backup before trying again.';
 $_['error_rollback'] = 'Could not complete rollback. Keep the backup and review the store status.';
+$_['error_removal'] = 'The Update Center is protecting store recovery. Check your permissions, pending operations and active RE rollback points. Keep an independent store backup before removal.';
+$_['error_guard'] = 'Check the ocn_updater_guard event before updating RE. It protects recovery points when uninstalling the Update Center.';
 
 $_['text_network'] = 'One request to opencart.name retrieves all releases without sending the installed module list. Before downloading a package, the center verifies its release and SHA-256 with GitHub. Both services see the server IP.';
 $_['text_component_backup'] = 'Preview validates the archive and database changes without installing. The latest rollback point is retained for each package. Update RE, Backup and this center separately.';

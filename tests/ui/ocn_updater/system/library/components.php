@@ -3,7 +3,9 @@ namespace OcnUpdater;
 
 // Test double. Calls are logged in memory and never reach the network or a real database.
 class Components {
-	public function assertRemovable(): void {}
+	public function assertRemovable(bool $hold = false): void {
+		if ($this->fixture->fail === 'guard') throw new \RuntimeException('conflict');
+	}
 	public function __construct(private object $fixture, bool $ru) {
 		$this->fixture->componentRu = $ru;
 	}

@@ -5,6 +5,7 @@ class Updater extends \Opencart\System\Engine\Controller {
 	private const ROUTE = 'extension/ocn_updater/other/updater';
 	private const MENU = 'ocn_updater_system_menu';
 	private const HEADER = 'ocn_updater_header';
+	private const GUARD = 'ocn_updater_guard';
 	private const CRON = 'ocn_updater_daily';
 
 	private function activity(): \OcnUpdater\Activity {
@@ -24,6 +25,45 @@ class Updater extends \Opencart\System\Engine\Controller {
 			'status' => 1,
 			'sort_order' => 970
 		]);
+	}
+
+	// A self-update copies files without invoking install(). Register the guard before
+	// showing any RE actions and again before accepting an update from an older tab.
+	private function registerGuard(): void {
+		$this->load->model('setting/event');
+		$existing = $this->model_setting_event->getEventByCode(self::GUARD);
+		$trigger = 'admin/controller/extension/other.*/before';
+		$action = self::ROUTE . '.guardRemoval';
+		if ($existing) {
+			if ($existing['trigger'] !== $trigger || $existing['action'] !== $action || !$existing['status']
+				|| (int)$existing['sort_order'] !== 0) throw new \RuntimeException('conflict');
+			return;
+		}
+		$this->model_setting_event->addEvent([
+			'code'=>self::GUARD, 'description'=>'OCN: Protect active recovery points',
+			'trigger'=>$trigger, 'action'=>$action, 'status'=>1, 'sort_order'=>0
+		]);
+	}
+
+	// The stock extension/other controller deletes registration and settings before
+	// invoking uninstall(). Stop that controller before the retention hook runs.
+	public function guardRemoval(string &$route = '', array &$args = []): void {
+		$code = $this->request->get['code'] ?? '';
+		if (strcasecmp($route, 'extension/other.uninstall') !== 0 || !is_string($code)
+			|| strcasecmp(trim(basename($code)), 'updater') !== 0) return;
+		try {
+			if (!$this->authenticated() || !$this->user->hasPermission('modify','extension/other')
+				|| ($this->request->get['extension'] ?? '') !== 'ocn_updater') throw new \RuntimeException('conflict');
+			$this->components()->assertRemovable(true);
+		} catch (\Throwable) {
+			$route = self::ROUTE . '.removalBlocked';
+		}
+	}
+
+	public function removalBlocked(): void {
+		$this->load->language(self::ROUTE);
+		$this->response->addHeader('Content-Type: application/json');
+		$this->response->setOutput(json_encode(['error'=>$this->language->get('error_removal')]));
 	}
 
 	private function service(): \OcnUpdater\Updater {
@@ -229,11 +269,20 @@ class Updater extends \Opencart\System\Engine\Controller {
 		$data['backup_point'] = $this->session->data['ocn_updater_point'] ?? '';
 		unset($this->session->data['ocn_updater_point']);
 
+		// Even a disabled or misconfigured protection hook must not hide emergency recovery.
+		if ($data['modify']) {
+			try {
+				$this->registerGuard();
+			} catch (\Throwable) {
+				$data['guard_failed'] = true;
+			}
+		}
 		try {
 			$report = $this->service()->inspect();
 			$data['revision'] = $this->revision($report);
 			$data['report'] = $report;
 			foreach (['apply'=>'apply', 'rollback'=>'rollback', 'previous'=>'rollbackPrevious'] as $action=>$method) {
+				if ($action === 'apply' && !empty($data['guard_failed'])) continue;
 				if ($data['modify'] && !empty($report['can_' . $action])) {
 					$data['actions'][$action] = $this->url->link(self::ROUTE . '.' . $method, $query);
 				}
@@ -362,6 +411,7 @@ class Updater extends \Opencart\System\Engine\Controller {
 		if (($this->request->post['confirm'] ?? null) === '1') {
 			try {
 				$service = $this->service();
+				if ($action === 'apply') $this->registerGuard();
 				$report = $service->inspect();
 				$notice = 'error_changed';
 				if (!empty($report['can_' . $action]) && $this->revision($report) === ($this->request->post['revision'] ?? null)) {
@@ -519,6 +569,7 @@ class Updater extends \Opencart\System\Engine\Controller {
 
 		$this->service()->install();
 		$this->components()->install();
+		$this->registerGuard();
 		$this->activity()->install();
 		$this->registerHeader();
 		$this->load->model('setting/event');
@@ -550,6 +601,7 @@ class Updater extends \Opencart\System\Engine\Controller {
 		$this->model_setting_cron->deleteCronByCode(self::CRON);
 		unset($this->session->data['ocn_updater_schedule_notice'], $this->session->data['ocn_batch'], $this->session->data['ocn_batch_advance']);
 		$this->load->model('setting/event');
+		$this->model_setting_event->deleteEventByCode(self::GUARD);
 		$this->model_setting_event->deleteEventByCode(self::HEADER);
 		$this->model_setting_event->deleteEventByCode(self::MENU);
 		$this->load->model('setting/setting');

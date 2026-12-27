@@ -77,7 +77,18 @@ final class Components {
         return $this->query("SELECT code FROM {$this->p}ocn_snapshots WHERE slot='pending'")->rows;
     }
 
-    public function assertRemovable(): void {
+    public function assertRemovable(bool $hold = false): void {
+        if ($hold) {
+            $lock = hash('sha256', DB_DATABASE . ':' . $this->p . 'ocn_updater');
+            if ((int)$this->query("SELECT GET_LOCK('$lock',0) AS ok")->row['ok'] !== 1) throw new Failure('busy');
+            register_shutdown_function(function () use ($lock) {
+                try {
+                    $this->query("SELECT RELEASE_LOCK('$lock')");
+                } catch (\Throwable) {
+                    // The server releases the lock when the connection closes.
+                }
+            });
+        }
         if ($this->pending() || $this->query("SELECT id FROM {$this->p}ocn_updater
             WHERE id IN (1,2) AND phase IN ('applying','undoing','applied')")->rows) throw new Failure('conflict');
     }
@@ -343,6 +354,14 @@ final class Components {
                 AND BINARY `trigger`='admin/view/common/column_left/before' AND BINARY action='extension/ocn_admin/event/sidebar'");
         }
         if (!$write) return;
+        // An older center cannot handle the recovery guard registered on first entry.
+        if ($back && $code === 'ocn_updater'
+            && !str_contains($dst->files['admin/controller/other/updater.php'] ?? '', 'function guardRemoval(')
+            && $this->query("SELECT 1 FROM information_schema.tables WHERE table_schema=DATABASE()
+                AND table_name='{$this->p}event' AND ENGINE='InnoDB'")->row) {
+            $this->query("DELETE FROM {$this->p}event WHERE BINARY code='ocn_updater_guard'
+                AND BINARY action='extension/ocn_updater/other/updater.guardRemoval'");
+        }
         $remove = array_diff_key($paths, $to);
         if ($remove) $this->query("DELETE FROM {$this->p}extension_path WHERE extension_install_id=$id AND extension_path_id IN (" .
             implode(',', array_map('intval', $remove)) . ")");

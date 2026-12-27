@@ -76,6 +76,7 @@ foreach (['ru-ru', 'en-gb'] as $locale) {
 	$r->set('model_setting_event', $events = new class {
 		public array $rows = [];
 		public function addEvent($row) { $this->rows[$row['code']][] = $row; }
+		public function getEventByCode($code) { return $this->rows[$code][0] ?? []; }
 		public function deleteEventByCode($code) { unset($this->rows[$code]); }
 	});
 	$r->set('model_setting_setting', new class($config) {
@@ -110,6 +111,23 @@ foreach (['ru-ru', 'en-gb'] as $locale) {
 	$controller->install();
 	$controller->install();
 	checkUI(count($events->rows['ocn_updater_system_menu']) === 1, 'Unique menu event');
+	checkUI(count($events->rows['ocn_updater_guard']) === 1, 'Unique uninstall guard');
+	$oldGet=$request->get;
+	$request->get=['route'=>'extension/other.uninstall','extension'=>'ocn_updater','code'=>'updater','user_token'=>$token];
+	$guardArgs=[];
+	$route = 'extension/other.uninstall';
+	$controller->guardRemoval($route, $guardArgs);
+	checkUI($route==='extension/other.uninstall','Ordinary uninstall');
+	$db->fail='guard';
+	$controller->guardRemoval($route, $guardArgs);
+	checkUI($route==='extension/ocn_updater/other/updater.removalBlocked','Blocked before deleting registration');
+	$controller->removalBlocked();
+	checkUI(isset(json_decode($response->output,true)['error']),'Uninstall error response');
+	$db->fail='';
+	$request->get=$oldGet;
+	$events->deleteEventByCode('ocn_updater_guard');
+	$controller->index();
+	checkUI(count($events->rows['ocn_updater_guard'])===1,'Register guard on first entry after self-update');
 	checkUI(count($events->rows['ocn_updater_header']) === 1 && !$crons->rows, 'Header and opt-in cron');
 	$header = new \Opencart\Admin\Controller\Extension\OcnUpdater\Event\Header($r);
 	$html = '<li id="nav-notification">';
@@ -270,6 +288,10 @@ foreach (['ru-ru', 'en-gb'] as $locale) {
 	$db->report['state'] = 'applied';
 	$controller->index();
 	checkUI(str_contains($response->output, 'updater.rollback&amp;user_token=') && !str_contains($response->output, 'updater.apply'), 'Rollback form');
+	$events->rows['ocn_updater_guard'][0]['status']=0;
+	$controller->index();
+	checkUI(str_contains($response->output,'ocn_updater_guard') && str_contains($response->output, 'updater.rollback&amp;user_token='), 'Recovery is still visible if event has been disabled');
+	$events->rows['ocn_updater_guard'][0]['status']=1;
 	$request->post['revision'] = $load->values['revision'];
 	$controller->apply();
 	$controller->rollback();
