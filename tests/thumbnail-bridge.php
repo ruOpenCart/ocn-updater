@@ -27,6 +27,15 @@ try {
     }
     (new ReflectionProperty($updater,'slot'))->setValue($updater,2);
     (new ReflectionProperty($updater,'patch'))->setValue($updater,$patch);
+    $oldAdmin = ['admin'=>[['version'=>'1.1.0']]];
+    $bundledAdmin = ['admin'=>[['version'=>'1.2.0']]];
+    $updatedAdmin = ['admin'=>[['version'=>'1.2.1']]];
+    $check($call('registrationMatches', $oldAdmin, false), 'RE2 requires the Admin migration baseline');
+    $check(!$call('registrationMatches', $bundledAdmin, false), 'Newer Admin cannot replace the RE2 baseline');
+    $check($call('registrationMatches', $bundledAdmin, true), 'Clean RE3 accepts bundled Admin');
+    $check($call('registrationMatches', $updatedAdmin, true), 'Current RE3 accepts independently updated Admin');
+    $check(!$call('registrationMatches', ['admin'=>[]], true), 'Missing registration on RE3');
+    $check(!$call('registrationMatches', ['admin'=>[...$bundledAdmin['admin'], ...$updatedAdmin['admin']]], true), 'Duplicate registration on RE3');
     $target = json_decode($call('updatedInventory',json_encode($source)),true,16,JSON_THROW_ON_ERROR);
     $check($target['packages'] === $source['packages'] && $target['version'] === '4.1.0.4.RE3','Inventory');
     $corrupt = $source;

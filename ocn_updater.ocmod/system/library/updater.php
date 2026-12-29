@@ -77,13 +77,12 @@ final class Updater {
             $source = json_decode($row['snapshot'], true, 16, JSON_THROW_ON_ERROR)['files'];
         }
         $css = &$this->patch[self::CSS];
-        $cssHash = $row ? hash('sha256',base64_decode($source[self::CSS],true)) : $this->digest($this->destination(self::CSS));
+        $cssHash = $row ? hash('sha256',base64_decode($source[self::CSS],true)) : $this->baselineDigest(self::CSS);
         if ($cssHash === $css['to']) $css['from'] = $cssHash;
         // Preserve the installed package inventory. A store upgraded from RE1 has a
         // smaller inventory than a clean RE2. Never re-baseline an arbitrary manifest.
-        $file = $this->destination(self::INVENTORY);
         $data = $row ? base64_decode($source[self::INVENTORY],true) :
-            (is_file($file) && filesize($file) <= 4194304 ? file_get_contents($file) : '');
+            $this->baselineInventory();
         $hash = hash('sha256', $data);
         $current = !$row && $edition === self::RE3;
         if ($current) {
@@ -97,6 +96,25 @@ final class Updater {
         }
         $this->patch[self::INVENTORY] = ['from'=>$valid ? $hash : '', 'to'=>$valid ? hash('sha256',$updated) : '',
             'data'=>base64_encode($updated)];
+    }
+
+    // Baseline selection only reads files. The inspection reports inaccessible
+    // paths and checks write access before an update or rollback is allowed.
+    private function baselineDigest(string $name): ?string {
+        try {
+            return $this->digest($this->destination($name, forWrite: false));
+        } catch (\RuntimeException) {
+            return null;
+        }
+    }
+
+    private function baselineInventory(): string {
+        try {
+            $file = $this->destination(self::INVENTORY, forWrite: false);
+            return is_file($file) && filesize($file) <= 4194304 ? (file_get_contents($file) ?: '') : '';
+        } catch (\RuntimeException) {
+            return '';
+        }
     }
 
     // The source digest has already been checked against the approved RE2 manifests.
@@ -149,7 +167,7 @@ final class Updater {
         return hash('sha256', serialize(array_map(static fn($item) => [$item['from'], $item['to']], $this->patch)));
     }
 
-    private function destination(string $name): string {
+    private function destination(string $name, bool $forWrite = true): string {
         if (!isset($this->patch[$name])) throw new \RuntimeException('Unknown file');
         [$root, $tail] = match (true) {
             str_starts_with($name, 'admin/') => [DIR_APPLICATION, substr($name, 6)],
@@ -176,13 +194,18 @@ final class Updater {
             $path .= DIRECTORY_SEPARATOR . $part;
             if ($part === '..' || $part === '' || is_link($path)) throw new \RuntimeException('Unsafe destination');
         }
-        $parent = dirname($path);
-        // RE1 does not ship this subdirectory. Preflight must not create it.
-        if ($name === self::RETENTION_JS && !file_exists($parent)) $parent = dirname($parent);
-        if (!is_dir($parent) || !is_writable($parent) || (file_exists($path) && (!is_file($path) || !is_readable($path)))) {
+        $parent = $this->destinationDirectory($name, $path);
+        if (!is_dir($parent) || ($forWrite && !is_writable($parent))
+            || (file_exists($path) && (!is_file($path) || !is_readable($path)))) {
             throw new \RuntimeException('Cannot replace file');
         }
         return $path;
+    }
+
+    private function destinationDirectory(string $name, string $path): string {
+        $parent = dirname($path);
+        // RE1 does not ship this subdirectory. Preflight must not create it.
+        return $name === self::RETENTION_JS && !file_exists($parent) ? dirname($parent) : $parent;
     }
 
     private function digest(string $path): ?string {
@@ -236,6 +259,16 @@ final class Updater {
         return $now === $expected;
     }
 
+    private function registrationMatches(array $db, bool $atTarget): bool {
+        if (count($db['admin']) !== 1) return false;
+        if ($this->slot === 2) {
+            // RE3 without an active migration journal may ship or update Admin independently.
+            return $atTarget || $db['admin'][0]['version'] === self::ADMIN_TARGET;
+        }
+        return $db['admin'][0]['version'] === ($atTarget ? self::ADMIN_TARGET : '1.0.0')
+            && (!$db['active'] || $db['admin'][0]['status']) && ($atTarget || (!$db['events'] && !$db['paths']));
+    }
+
     private function files(array $db): array {
         return array_values(array_filter(array_keys($this->patch), static fn($name) =>
             !str_starts_with($name, 'extension/') || !empty($db['admin'][0]['status'])));
@@ -285,14 +318,7 @@ final class Updater {
         $packet = (int)$this->sql('SELECT @@max_allowed_packet AS n')->row['n'];
         $check('InnoDB', (int)$count === count($names) && $packet >= 1048576, $count . '/6 · max_allowed_packet ' . round($packet / 1048576, 1) . ' MiB');
         $expected = $undo || $phase === 'undoing' ? ($j['after'] ?? []) : ($j['before'] ?? []);
-        if ($undo || $recovery) {
-            $safe = $this->matches($db, $expected);
-        } elseif ($this->slot === 2) {
-            $safe = count($db['admin']) === 1 && $db['admin'][0]['version'] === self::ADMIN_TARGET;
-        } else {
-            $safe = count($db['admin']) === 1 && $db['admin'][0]['version'] === ($atTarget ? self::ADMIN_TARGET : '1.0.0')
-                && (!$db['active'] || $db['admin'][0]['status']) && ($atTarget || (!$db['events'] && !$db['paths']));
-        }
+        $safe = $undo || $recovery ? $this->matches($db, $expected) : $this->registrationMatches($db, $atTarget);
         if ($this->slot === 1 && !$undo && !$recovery && !$atTarget) {
             $index = $this->categoryIndex()->state();
             $check('category_path(path_id)', $index !== 'conflict', match ($index) {
@@ -309,20 +335,31 @@ final class Updater {
         $check($this->t('Режим обслуживания','Maintenance mode'), count($maintenance) === 1 && in_array($maintenance[0]['value'],['0','1'],true),
             $this->t('Включается на время записи. После операции восстановится прежний режим.', 'Enabled during writes. The previous mode is restored afterwards.'));
         $bad = [];
+        $readOnly = [];
         $needed = [];
         foreach ($files as $name) {
             $item = $this->patch[$name];
             try {
-                $path = $this->destination($name);
+                $path = $this->destination($name, forWrite: false);
                 $hash = $this->digest($path);
-                $needed[is_dir(dirname($path)) ? dirname($path) : dirname($path, 2)] = true;
+                $parent = $this->destinationDirectory($name, $path);
+                $needed[$parent] = true;
+                if (!is_writable($parent)) $readOnly[] = $name;
                 $valid = $recovery ? in_array($hash, [$item['from'],$item['to']], true) : $hash === $item[$undo || $atTarget ? 'to' : 'from'];
                 if (!$valid || hash('sha256', base64_decode($item['data'], true)) !== $item['to']) $bad[] = $name;
             } catch (\Throwable) {
                 $bad[] = $name;
             }
         }
-        $check($this->t('Файлы и права записи','Files and write access'), !$bad, $bad ? implode(', ', $bad) : count($files) . ' · SHA-256');
+        $issues = [];
+        if ($readOnly) {
+            $issues[] = $this->t('Нет прав на запись: ', 'No write access: ') . implode(', ', $readOnly);
+        }
+        if ($bad) {
+            $issues[] = $this->t('Недоступны или изменены: ', 'Unavailable or changed: ') . implode(', ', $bad);
+        }
+        $check($this->t('Файлы и права записи','Files and write access'), !$issues,
+            $issues ? implode(' · ', $issues) : count($files) . ' · SHA-256');
         $free = $needed ? min(array_map('disk_free_space', array_keys($needed))) : false;
         // Recovery must stay available, and an installed RE2 has nothing left to replace.
         if (!$recovery && !$atTarget) {
