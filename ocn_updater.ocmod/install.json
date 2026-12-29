@@ -2,7 +2,7 @@
   "name": "OCN: Updater",
   "description": "Центр обновлений Russian Edition. Переход RE1 → RE2 → RE3, каталог версий, обновление и откат пакетов OCN.",
   "code": "ocn_updater",
-  "version": "1.1.1",
+  "version": "1.1.2",
   "ocn_self_update": 1,
   "ocn_schema": {"format": 1, "from": [], "tables": []},
   "author": "OCN",
