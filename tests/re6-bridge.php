@@ -4,7 +4,7 @@ declare(strict_types=1);
 if (PHP_SAPI !== 'cli') exit(2);
 require __DIR__ . '/../re6.php';
 $base = $argv[1] ?? __DIR__ . '/../../re/dist/opencart-4.1.0.4.RE5.zip';
-$package = $argv[2] ?? __DIR__ . '/../dist/1.4.1/ocn_updater.ocmod.zip';
+$package = $argv[2] ?? __DIR__ . '/../dist/1.5.0/ocn_updater.ocmod.zip';
 $zip = new PharData(realpath($package));
 $original = new PharData(realpath($base));
 $root = __DIR__ . '/../dist/re6-test-' . bin2hex(random_bytes(8)) . '/';
@@ -30,7 +30,7 @@ $oldFile = $root . 'original.zip';
 try {
     stage($oldFile, $original['upload/system/storage/marketplace/ocn_updater.ocmod.zip']->getContent());
     $old = new OcnUpdater\Package($oldFile, 'ocn_updater', '1.3.0');
-    $new = new OcnUpdater\Package($package, 'ocn_updater', '1.4.1');
+    $new = new OcnUpdater\Package($package, 'ocn_updater', '1.5.0');
     OcnUpdater\Package::selfTransition($old, $new, true, true, true, true);
     try {
         OcnUpdater\Package::selfTransition($old, $new, false, false, false, false, true);

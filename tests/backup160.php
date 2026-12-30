@@ -13,7 +13,8 @@ require 'admin/config.php';
 define('VERSION','4.1.0.4');
 require DIR_SYSTEM.'library/db.php';
 require DIR_SYSTEM.'library/db/mysqli.php';
-require '/opt/updater/components.php';
+$lib = getenv('OCN_PANEL_TEST') ? DIR_EXTENSION.'ocn_updater/system/library/' : '/opt/updater/';
+require $lib.'components.php';
 const OLD = '3a3f7f9e6981caa0398885730130666efe99bc1885ee17b17e58033d8f8591cd';
 const NEW_SHA = 'eb87ec3f3c5364c6e0562750d348fd38c5d325070e0436bd049349b6ac89e7f2';
 const CODE = 'ocn_backup';
@@ -57,10 +58,10 @@ $db = new class {
 };
 $svc = new Components($db);
 if (getenv('OCN_PANEL_TEST')==='1' && in_array($phase,['files','commit'],true)) {
-    require '/opt/updater/backup_panel.php';
+    require $lib.'backup_panel.php';
     putenv('OCN_RESTORE_DATABASE=rehearsal170');
     putenv('OCN_RESTORE_DIR=/tmp/restore170');
-    if (!getenv('OCN_TEST_FEED')) putenv('OCN_BACKUP_INSTALL_ZIP=/opt/new.zip');
+    if (!getenv('PANEL_ZIP_SHA') && !getenv('OCN_TEST_FEED')) putenv('OCN_BACKUP_INSTALL_ZIP=/opt/new.zip');
     (new BackupPanel($db))->tick();
     throw new \LogicException('missing interruption');
 }

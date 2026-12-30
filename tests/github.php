@@ -61,8 +61,16 @@ check(!array_diff(['ocn_bundles','ocn_gifts','ocn_price_drop','ocn_recent','ocn_
 check(!array_diff(['ocn_translate','ocn_activity','ocn_trash'], $codes), 'Missing RE5 component');
 $manifest = dirname(__DIR__, 2) . '/re/release.json';
 if (is_file($manifest)) {
-    $expected = array_column(json_decode(file_get_contents($manifest), true, 64, JSON_THROW_ON_ERROR)['packages'], 'code');
-    check(!in_array('ocn_backup', $codes, true), 'Backup updates through its own Version tab');
+    $expected = [];
+    $packages = json_decode(file_get_contents($manifest), true, 64, JSON_THROW_ON_ERROR)['packages'];
+    foreach ($packages as $item) {
+        if (($item['prerelease'] ?? false) === true) {
+            check(str_contains($item['version'], '-'), 'Stable package marked as prerelease');
+            continue;
+        }
+        $expected[] = $item['code'];
+    }
+    check(!in_array('ocn_backup', $codes, true), 'Backup must stay outside batch updates');
     check(!array_diff($expected, $codes, ['ocn_backup']), 'An RE package is missing');
 }
 $queue = [];

@@ -1,0 +1,9 @@
+services:
+  shop:
+    networks: [default, releases]
+    environment:
+      PANEL_ZIP_SHA: ${PANEL_ZIP_SHA:?}
+    volumes:
+      - ${UPDATER_ROOT:?}/dist/1.5.0/ocn_updater.ocmod.zip:/opt/release.zip:ro
+networks:
+  releases: {}

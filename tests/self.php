@@ -131,7 +131,7 @@ if (!$fault) {
     foreach (array_keys($paths) as $path) $db->query("INSERT INTO qa_extension_path VALUES(NULL,1,'$path')");
     if ($artifacts) {
         copy($sourceZip, Tree::archive(CODE));
-        copy('/dist/ocn_updater.ocmod.zip', '/tmp/target.zip');
+        copy('/dist/' . TARGET . '/ocn_updater.ocmod.zip', '/tmp/target.zip');
     } else {
         packFixture(Tree::archive(CODE), $files);
         $current['version'] = TARGET;

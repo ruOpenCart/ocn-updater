@@ -1,12 +1,12 @@
 services:
   shop:
     volumes:
-      - ../../updater/ocn_updater.ocmod:/opt/source:ro
-      - ../../updater/tests/panel.php:/opt/panel.php:ro
-      - ../../updater/tests/panel-feed.php:/opt/panel-feed.php:ro
+      - ${UPDATER_ROOT:-../../updater}/ocn_updater.ocmod:/opt/source:ro
+      - ${UPDATER_ROOT:-../../updater}/tests/panel.php:/opt/panel.php:ro
+      - ${UPDATER_ROOT:-../../updater}/tests/panel-feed.php:/opt/panel-feed.php:ro
       - ./screens/rc160-updater.zip:/opt/base.zip:ro
   browser:
     volumes:
-      - ../../updater/tests/panel.cjs:/opt/panel.cjs:ro
-      - ../../updater/build/panel:/shots
+      - ${UPDATER_ROOT:-../../updater}/tests/panel.cjs:/opt/panel.cjs:ro
+      - ${UPDATER_ROOT:-../../updater}/build/panel:/shots
       - ./:/tests:ro

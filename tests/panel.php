@@ -13,17 +13,27 @@ if (in_array($argv[1],['disable','enable'],true)) {
     exit;
 }
 if ($argv[1]==='setup') {
-    if (is_dir($module) || hash_file('sha256','/opt/base.zip')!=='95c1f2ecdbebee8249f5a48ddf01e9b75224d42b341e13ab2d0217ab391087bf') exit(3);
-    $zip = new ZipArchive();
-    if ($zip->open('/opt/base.zip')!==true || !$zip->extractTo($module)) exit(4);
-    foreach (new RecursiveIteratorIterator(new RecursiveDirectoryIterator('/opt/source',FilesystemIterator::SKIP_DOTS)) as $file) {
-        $path = $module.substr($file->getPathname(),strlen('/opt/source'));
-        if (!is_dir(dirname($path))) mkdir(dirname($path),0755,true);
-        if (!copy($file->getPathname(),$path)) exit(5);
+    $live = getenv('PANEL_ZIP_SHA');
+    $version = $live ? '1.5.0' : '1.4.0';
+    if ($live) {
+        $zip = new ZipArchive();
+        if (is_dir($module) || !hash_equals($live,hash_file('sha256','/opt/release.zip'))
+            || $zip->open('/opt/release.zip')!==true || !$zip->extractTo($module)
+            || json_decode(file_get_contents("$module/install.json"),true)['version']!==$version) exit(7);
+        echo "Updater $version ZIP $live\n";
+    } else {
+        if (is_dir($module) || hash_file('sha256','/opt/base.zip')!=='95c1f2ecdbebee8249f5a48ddf01e9b75224d42b341e13ab2d0217ab391087bf') exit(3);
+        $zip = new ZipArchive();
+        if ($zip->open('/opt/base.zip')!==true || !$zip->extractTo($module)) exit(4);
+        foreach (new RecursiveIteratorIterator(new RecursiveDirectoryIterator('/opt/source',FilesystemIterator::SKIP_DOTS)) as $file) {
+            $path = $module.substr($file->getPathname(),strlen('/opt/source'));
+            if (!is_dir(dirname($path))) mkdir(dirname($path),0755,true);
+            if (!copy($file->getPathname(),$path)) exit(5);
+        }
     }
     $db->query("INSERT INTO oc_setting SET store_id=0,code='other_updater',`key`='other_updater_status',value='1',serialized=0");
     $db->query("INSERT INTO oc_extension SET extension='ocn_updater',type='other',code='updater'");
-    $db->query("INSERT INTO oc_extension_install SET name='Updater',code='ocn_updater',description='test',version='1.4.0',author='OCN',link='',status=1,date_added=NOW()");
+    $db->query("INSERT INTO oc_extension_install SET name='Updater',code='ocn_updater',description='test',version='$version',author='OCN',link='',status=1,date_added=NOW()");
     require "$module/system/library/backup_panel.php";
     foreach (['admin','observer'] as $user) {
         $id = (int)$db->query("SELECT user_group_id FROM oc_user WHERE username='$user'")->fetch_row()[0];
