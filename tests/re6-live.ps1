@@ -29,9 +29,9 @@ function Assert-ProjectEmpty {
 Push-Location "$PSScriptRoot/../../.."
 try {
     $base = 'ocn/re/dist/opencart-4.1.0.4.RE5.zip'
-    $updater = 'ocn/updater/dist/1.4.0/ocn_updater.ocmod.zip'
+    $updater = 'ocn/updater/dist/1.4.1/ocn_updater.ocmod.zip'
     $baseHash = 'c15b41e79541ed8e574226a4a732983eac4b6e6b1dc7d316481f15ee3dc3734b'
-    $version = '1.4.0'
+    $version = '1.4.1'
     if ($Re5Recovery) {
         $base = 'ocn/re/dist/opencart-4.1.0.4.RE4.zip'
         $baseHash = '8297ce04946ceb3bacc5a83c983e8d830cec02c1609d672a4d1b60873e1461ab'
