@@ -15,6 +15,8 @@ use RuntimeException as Failure;
 
 final class Components {
     use BackupInstall;
+    public const BACKUP_160 = '3a3f7f9e6981caa0398885730130666efe99bc1885ee17b17e58033d8f8591cd';
+    public const BACKUP_170 = 'eb87ec3f3c5364c6e0562750d348fd38c5d325070e0436bd049349b6ac89e7f2';
     private Github $github;
     private string $p = DB_PREFIX;
 

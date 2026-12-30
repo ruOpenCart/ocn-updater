@@ -1,0 +1,12 @@
+services:
+  shop:
+    volumes:
+      - ../../updater/ocn_updater.ocmod:/opt/source:ro
+      - ../../updater/tests/panel.php:/opt/panel.php:ro
+      - ../../updater/tests/panel-feed.php:/opt/panel-feed.php:ro
+      - ./screens/rc160-updater.zip:/opt/base.zip:ro
+  browser:
+    volumes:
+      - ../../updater/tests/panel.cjs:/opt/panel.cjs:ro
+      - ../../updater/build/panel:/shots
+      - ./:/tests:ro

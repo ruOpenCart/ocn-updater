@@ -94,8 +94,8 @@ trait BackupInstall {
             $old = new Package($archive, 'ocn_backup', $from);
             $new = new Package($zip, 'ocn_backup', $to);
             $legacy = $from === '1.6.0';
-            if ($legacy && ($to !== '1.7.0' || $oldSha !== '3a3f7f9e6981caa0398885730130666efe99bc1885ee17b17e58033d8f8591cd'
-                || $sha !== 'eb87ec3f3c5364c6e0562750d348fd38c5d325070e0436bd049349b6ac89e7f2')) throw new Failure('unverified');
+            if ($legacy && ($to !== '1.7.0' || $oldSha !== self::BACKUP_160
+                || $sha !== self::BACKUP_170)) throw new Failure('unverified');
             $schema = $new->meta['ocn_schema'] ?? [];
             if (($schema['format'] ?? null) !== 1 || ($schema['tables'] ?? null) !== []
                 || !in_array($from, $schema['from'] ?? [], true) || !Requirements::runtime()['opcache']) throw new Failure('incompatible');
@@ -206,9 +206,12 @@ trait BackupInstall {
     }
 
     /** A fresh offline process needs only Updater, the DB and the maintenance gate. */
-    public function recoverBackup(): void {
-        $this->backupExclusive(function () {
+    public function recoverBackup(?string $expectedJournal = null): void {
+        $this->backupExclusive(function () use ($expectedJournal) {
             $j = $this->snapshot('ocn_backup', 'pending');
+            if ($expectedJournal !== null && (!hash_equals($expectedJournal, hash('sha256', json_encode($j, JSON_UNESCAPED_SLASHES | JSON_THROW_ON_ERROR)))
+                || $j['old']['version'] !== '1.6.0' || $j['new']['version'] !== '1.7.0'
+                || $j['old_sha'] !== self::BACKUP_160 || $j['sha'] !== self::BACKUP_170)) throw new Failure('changed');
             $vault = $this->backupVault();
             if (!hash_equals($j['vault'], hash('sha256', $vault))) throw new Failure('vault');
             // Match Engine::whileIdle without loading PHP from the interrupted installation.

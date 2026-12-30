@@ -388,7 +388,30 @@
                 <td class="d-block d-lg-table-cell">
                   {% if row.code == 'ocn_backup' and backup_link %}
                     <a href="{{ backup_link }}" class="btn btn-sm btn-outline-primary text-wrap">{{ text_backup_version }}</a>
-                    <small class="d-block mt-1">{{ text_backup_route }}</small>
+                    <div id="backup-task" class="mt-2 text-break" data-task="{{ backup_task.state|escape }}">
+                      {% if backup_task %}
+                        <p role="status" class="mb-1">{{ _context['backup_task_' ~ backup_task.state] }}</p>
+                        {% if backup_task.action %}
+                          <details>
+                            <summary class="btn btn-sm btn-{{ backup_task.action == 'recover' ? 'danger' : 'primary' }} text-wrap">{{ _context['backup_btn_' ~ backup_task.action] }}</summary>
+                            <form method="post" action="{{ backup_action }}" class="mt-2">
+                              <input type="hidden" name="revision" value="{{ backup_task.revision|escape }}"/>
+                              <input type="hidden" name="operation" value="{{ backup_task.action|escape }}"/>
+                              {% if backup_task.action == 'install' %}
+                                <p>{{ backup_tested }} {{ backup_task.tested|escape }} UTC</p>
+                                <p>SHA-256 <code>{{ backup_task.sha|escape }}</code></p>
+                              {% endif %}
+                              <label class="d-block mb-2"><input type="checkbox" name="offline" value="1" required/> {{ backup_offline }}</label>
+                              <label class="d-block mb-2"><input type="checkbox" name="confirm" value="1" required/> {{ backup_risk }}</label>
+                              <button type="submit" class="btn btn-sm btn-{{ backup_task.action == 'recover' ? 'danger' : 'primary' }} text-wrap">{{ _context['backup_btn_' ~ backup_task.action] }}</button>
+                            </form>
+                          </details>
+                        {% endif %}
+                        <a href="{{ refresh }}#backup-task" class="d-block mt-1">{{ backup_reload }}</a>
+                      {% else %}
+                        <small class="d-block">{{ text_backup_route }}</small>
+                      {% endif %}
+                    </div>
                   {% endif %}
                   {% if row.code == 'ocn_updater' %}<small class="d-block mb-1">{{ text_self }}</small>{% endif %}
                   {% if modify and (row.can_preview or row.can_update or row.can_restore) %}
@@ -422,7 +445,7 @@
                     {% endfor %}
                   {% elseif row.url and row.state in ['manual','available','incompatible','unverified'] %}
                     <a href="{{ row.url|escape }}" target="_blank" rel="noopener noreferrer">{{ text_release }}</a>
-                  {% else %}—{% endif %}
+                  {% elseif row.code != 'ocn_backup' or not backup_link %}—{% endif %}
                 </td>
               </tr>
             {% endfor %}

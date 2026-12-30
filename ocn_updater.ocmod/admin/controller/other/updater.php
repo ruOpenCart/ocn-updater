@@ -120,6 +120,43 @@ class Updater extends \Opencart\System\Engine\Controller {
 		return (bool)$this->db->query("SELECT 1 FROM `" . DB_PREFIX . "extension` WHERE `extension` = 'ocn_backup' AND `type` = 'module' AND `code` = 'backup' LIMIT 1")->num_rows;
 	}
 
+	private function canManageBackup(): bool {
+		if (!$this->canModify()) return false;
+		require_once DIR_EXTENSION . 'ocn_updater/system/library/backup_panel.php';
+		foreach (\OcnUpdater\BackupPanel::ACCESS as $route) {
+			if (!$this->user->hasPermission('access', $route)) return false;
+		}
+		foreach (\OcnUpdater\BackupPanel::MODIFY as $route) {
+			if (!$this->user->hasPermission('modify', $route)) return false;
+		}
+		return true;
+	}
+
+	public function backupTask(): void {
+		if (!$this->canPost()) {
+			// OpenCart sends queued status headers only with a non-empty body.
+			$this->response->setOutput('Request rejected');
+			return;
+		}
+		if (!$this->canManageBackup() || !$this->backupInstalled()) {
+			$this->response->addHeader('HTTP/1.1 403 Forbidden');
+			$this->response->setOutput('Forbidden');
+			return;
+		}
+		$post = $this->request->post;
+		$notice = 'error_confirm';
+		if (($post['confirm'] ?? '') === '1' && ($post['offline'] ?? '') === '1') {
+			try {
+				(new \OcnUpdater\BackupPanel($this->db))->request((int)$this->user->getId(), $post['operation'] ?? '', $post['revision'] ?? '');
+				$notice = 'success_backup_queued';
+			} catch (\Throwable $e) {
+				$notice = 'package_error_changed';
+			}
+		}
+		$this->session->data['ocn_updater_package_notice'] = $notice;
+		$this->response->redirect($this->url->link(self::ROUTE, 'user_token=' . $this->session->data['user_token']) . '#backup-task', 303);
+	}
+
 	private function backupService(string $revision): \OcnBackup\UpdatePoint {
 		if (!$this->user->hasPermission('access', 'extension/ocn_backup/module/backup')
 			|| !$this->user->hasPermission('modify', 'extension/ocn_backup/permission/create')) {
@@ -301,6 +338,14 @@ class Updater extends \Opencart\System\Engine\Controller {
 		$data['backup_installed'] = $this->backupInstalled();
 		if ($data['backup_installed'] && $this->user->hasPermission('access', 'extension/ocn_backup/module/backup')) {
 			$data['backup_link'] = $this->url->link('extension/ocn_backup/module/backup', $query);
+			try {
+				if ($this->canManageBackup()) {
+					$data['backup_task'] = (new \OcnUpdater\BackupPanel($this->db))->view();
+					$data['backup_action'] = $this->url->link(self::ROUTE . '.backupTask', $query);
+				}
+			} catch (\Throwable $e) {
+				$data['backup_task'] = ['state'=>'blocked'];
+			}
 		}
 		if ($data['modify']) {
 			$data['queue'] = $this->session->data['ocn_batch'] ?? [];
@@ -340,6 +385,15 @@ class Updater extends \Opencart\System\Engine\Controller {
 		try {
 			$rows = $this->components()->listing();
 			foreach ($rows as &$row) {
+				if ($row['code'] === 'ocn_backup' && ($data['backup_task']['action'] ?? '') === 'install'
+					&& $row['current'] === '1.6.0') {
+					$row['state'] = 'available';
+					$row['latest'] = '1.7.0';
+					$row['url'] = '';
+					$row['stale'] = false;
+					$row['checked'] = '';
+					$row['retry'] = '';
+				}
 				// Only link to release pages, never to arbitrary URLs returned in remote metadata.
 				if (!preg_match('~^https://github\.com/ruOpenCart/[a-zA-Z0-9_-]+/releases/(?:tag/[a-zA-Z0-9_.+-]+|latest)$~D', $row['url'])) {
 					$row['url'] = '';

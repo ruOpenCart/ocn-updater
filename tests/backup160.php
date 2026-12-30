@@ -56,6 +56,14 @@ $db = new class {
     public function escape(string $s): string {return $this->db->escape($s);}
 };
 $svc = new Components($db);
+if (getenv('OCN_PANEL_TEST')==='1' && in_array($phase,['files','commit'],true)) {
+    require '/opt/updater/backup_panel.php';
+    putenv('OCN_RESTORE_DATABASE=rehearsal170');
+    putenv('OCN_RESTORE_DIR=/tmp/restore170');
+    if (!getenv('OCN_TEST_FEED')) putenv('OCN_BACKUP_INSTALL_ZIP=/opt/new.zip');
+    (new BackupPanel($db))->tick();
+    throw new \LogicException('missing interruption');
+}
 $zip = Tree::archive(CODE);
 $vault = getenv('OCN_BACKUP_DIR');
 $module = DIR_EXTENSION.CODE;
