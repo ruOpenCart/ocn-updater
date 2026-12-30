@@ -160,10 +160,16 @@ $catalog['packages']['ocn_backup'] = ['version'=>'1.1.0', 'url'=>'https://github
     'asset'=>'https://github.com/ruOpenCart/ocn-backup/releases/download/v1.1.0/ocn_backup.ocmod.zip', 'sha256'=>str_repeat('a',64)];
 $svc->refresh();
 verify(count($requests) === 1, 'single catalog request');
-$stored = $revision();
+$stored = $row();
 $catalog['generated_at'] = gmdate('Y-m-d\TH:i:s\Z', time() - 259200);
 blocked(fn()=>(new Components($db))->refresh(), 'unverified');
-verify($revision() === $stored, 'keep checks after invalid catalog');
+$stale = $row();
+verify($stale['latest'] === TARGET && $stale['checked'] === $stored['checked']
+    && $stale['revision'] !== $stored['revision'] && $stale['stale']
+    && !$stale['can_preview'] && !$stale['can_update'], 'keep version and invalidate plan after invalid catalog');
+$catalog['generated_at'] = gmdate('Y-m-d\TH:i:s\Z');
+$svc = new Components($db);
+$svc->refresh();
 $backup = array_column($svc->listing(), null, 'code')['ocn_backup'];
 verify($backup['state'] === 'manual' && !$backup['can_preview'] && !$backup['can_update'] && !$backup['can_restore'], 'separate Backup');
 $new = new Package('/tmp/target.zip', CODE, TARGET);
@@ -178,7 +184,10 @@ $bad->meta['ocn_schema']['tables'] = ['unsafe'=>[]];
 blocked(fn()=>Package::selfTransition($old, $bad, true), 'incompatible');
 $github['assets'][0]['digest'] = 'sha256:' . str_repeat('f',64);
 blocked(fn()=>$svc->preview(CODE, $revision()), 'unverified');
+verify($row()['stale'] && !$row()['can_preview'] && !$row()['can_update'], 'digest mismatch invalidates plan');
 $github['assets'][0]['digest'] = 'sha256:' . $sha;
+$svc = new Components($db);
+$svc->refresh(CODE);
 if ($artifacts && !$fault) {
     // RE1 and RE2 own separate journals. Only changed patches must block updates.
     $legacyChanged = $old->files['system/library/patch.php'] !== $new->files['system/library/patch.php'];
