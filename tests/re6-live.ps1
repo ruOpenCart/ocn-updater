@@ -1,5 +1,5 @@
 # php docker/ports.php updater temp re -- pwsh -NoProfile -File ocn/updater/tests/re6-live.ps1
-param([string]$Commit = '')
+param([string]$Commit = '', [switch]$Re5Recovery)
 $ErrorActionPreference = 'Stop'
 $PSNativeCommandUseErrorActionPreference = $true
 $project = $env:OCN_PROJECT
@@ -30,9 +30,17 @@ Push-Location "$PSScriptRoot/../../.."
 try {
     $base = 'ocn/re/dist/opencart-4.1.0.4.RE5.zip'
     $updater = 'ocn/updater/dist/1.4.0/ocn_updater.ocmod.zip'
+    $baseHash = 'c15b41e79541ed8e574226a4a732983eac4b6e6b1dc7d316481f15ee3dc3734b'
+    $version = '1.4.0'
+    if ($Re5Recovery) {
+        $base = 'ocn/re/dist/opencart-4.1.0.4.RE4.zip'
+        $baseHash = '8297ce04946ceb3bacc5a83c983e8d830cec02c1609d672a4d1b60873e1461ab'
+        $version = '1.3.0'
+        $updater = 'ocn/updater/dist/1.3.0/ocn_updater.ocmod.zip'
+    }
     $expected = (Get-Content -LiteralPath "$updater.sha256" -Raw).Trim().Split(' ')[0]
     if ((Get-FileHash -LiteralPath $updater).Hash -ne $expected -or
-        (Get-FileHash -LiteralPath $base).Hash -ne 'c15b41e79541ed8e574226a4a732983eac4b6e6b1dc7d316481f15ee3dc3734b') {
+        (Get-FileHash -LiteralPath $base).Hash -ne $baseHash) {
         throw 'Unexpected test archives'
     }
     if (Test-Path -LiteralPath $work) { throw 'Need a fresh work directory' }
@@ -46,7 +54,7 @@ try {
         [Environment]::SetEnvironmentVariable($name, $settings[$name], 'Process')
     }
     try {
-        php -r '$zip=new PharData($argv[1]);$patch=require "phar://".realpath($argv[1])."/system/library/patch6.php";foreach ($patch["files"] as $name=>$item) if (!$argv[2] && hash("sha256",str_replace("\r\n","\n",file_get_contents("upload/".$name)))!==$item["to"]) throw new Exception($name);' $updater "$Commit"
+        if (!$Re5Recovery) { php -r '$zip=new PharData($argv[1]);$patch=require "phar://".realpath($argv[1])."/system/library/patch6.php";foreach ($patch["files"] as $name=>$item) if (!$argv[2] && hash("sha256",str_replace("\r\n","\n",file_get_contents("upload/".$name)))!==$item["to"]) throw new Exception($name);' $updater "$Commit" }
         node -e "require('playwright')"
         docker image inspect --format '{{.Id}}' "ocn-php:$($settings.RE_TEST_PHP)" $settings.RE_TEST_DB_IMAGE
         $options = @('--language=ru-ru', '--install=ocn_admin,ocn_updater,ocn_seo,ocn_theme_ai_simple',
@@ -61,9 +69,13 @@ try {
         docker cp $updater "$($web):/tmp/ocn_updater.ocmod.zip"
         docker exec $web php -r '$zip=new ZipArchive(); if ($zip->open("/tmp/ocn_updater.ocmod.zip",ZipArchive::RDONLY|ZipArchive::CHECKCONS)!==true || !$zip->extractTo("extension/ocn_updater")) exit(1);'
         docker exec $web sh -ec 'cp /tmp/ocn_updater.ocmod.zip system/storage/marketplace/ocn_updater.ocmod.zip; chown -R www-data:www-data extension/ocn_updater system/storage/marketplace/ocn_updater.ocmod.zip'
-        'UPDATE oc_extension_install SET version="1.4.0" WHERE code="ocn_updater";' |
+        ('UPDATE oc_extension_install SET version="' + $version + '" WHERE code="ocn_updater";') |
             docker exec -i "$project-db-1" sh -ec 'MYSQL_PWD="$MYSQL_ROOT_PASSWORD" exec mariadb -uroot opencart'
-        node ocn/updater/tests/re6-live.cjs $project $Commit
+        if ($Re5Recovery) {
+            node ocn/updater/tests/re5-recovery.cjs $project
+        } else {
+            node ocn/updater/tests/re6-live.cjs $project $Commit
+        }
     } finally {
         try {
             docker compose @compose down -v

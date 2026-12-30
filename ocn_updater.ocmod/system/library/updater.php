@@ -427,8 +427,8 @@ final class Updater {
             $issues ? implode(' · ', $issues) : count($files) . ' · SHA-256');
         $free = $needed ? min(array_map('disk_free_space', array_keys($needed))) : false;
         $ocmodOk = true;
-        // Recovery must stay available, and an installed RE2 has nothing left to replace.
-        if (!$recovery && !$atTarget) {
+        // Re-check modifications even when resuming a partially written patch.
+        if (!$atTarget && (!$recovery || $this->slot >= 4)) {
             $copies = $this->overrides($files);
             try {
                 if ($this->slot >= 4 && $requirementsOk) {
@@ -461,7 +461,7 @@ final class Updater {
                 'phase'=>$phase ?: 'none',
                 'restore'=>$recovery ? 'admin_or_cli' : ($undo ? 'admin' : 'independent_backup'),
                 'modules'=>isset($installed) ? $modulesOk : null,
-                'ocmod'=>!$recovery && !$atTarget && $requirementsOk ? $ocmodOk : null,
+                'ocmod'=>(!$recovery || $this->slot >= 4) && !$atTarget && $requirementsOk ? $ocmodOk : null,
                 'files'=>['checked'=>count($files), 'changed_or_unreadable'=>count($bad), 'not_writable'=>count($readOnly)],
             ],
         ];
@@ -511,6 +511,16 @@ final class Updater {
             $caller = array_search('catalog/model/tool/image.php', $files, true);
             if ($helper !== false && $caller !== false && $helper < $caller) {
                 [$files[$helper], $files[$caller]] = [$files[$caller], $files[$helper]];
+            }
+        }
+        // RE5 Event calls DB::profiling(). Keep the original patch and journal hashes
+        // unchanged, and order the dependency at write time, including interrupted writes.
+        if ($this->slot === 4) {
+            $db = array_search('system/library/db.php', $files, true);
+            $event = array_search('system/engine/event.php', $files, true);
+            if ($db === false || $event === false) throw new \RuntimeException('Incomplete RE5 patch');
+            if ($restore ? $db < $event : $db > $event) {
+                [$files[$db], $files[$event]] = [$files[$event], $files[$db]];
             }
         }
         if ($restore && $this->slot === 5) {
@@ -684,7 +694,7 @@ final class Updater {
             $this->sql('START TRANSACTION');
             if (!$undo && $this->slot === 1 && $this->performanceSettings(true)) throw new \RuntimeException('Performance setting conflict');
             if ($this->records(true) !== $before) throw new \RuntimeException('Registration changed');
-            if ($this->slot >= 4 && $report['state'] !== 'recovery') {
+            if ($this->slot >= 4) {
                 require_once __DIR__ . '/ocmod.php';
                 if ($this->overrides($report['files']) || Ocmod::conflicts($this->db, $report['files'], true)) {
                     throw new \RuntimeException('conflict');
@@ -707,9 +717,16 @@ final class Updater {
             $pending = $this->journal();
             if (!$undo && ($pending['phase'] ?? '') === 'applying' && isset($j)) {
                 if (isset($pending['path_index'])) $this->categoryIndex()->set(false, $pending['path_index']);
-                $this->write($pending,true);
                 $this->sql('START TRANSACTION');
                 try {
+                    if ($this->slot >= 4) {
+                        require_once __DIR__ . '/ocmod.php';
+                        $affected = $this->files($pending['before']);
+                        if ($this->overrides($affected) || Ocmod::conflicts($this->db, $affected, true)) {
+                            throw new \RuntimeException('conflict');
+                        }
+                    }
+                    $this->write($pending,true);
                     $this->maintenance($pending['maintenance']);
                     $this->save('rolled_back',$pending);
                     $this->sql('COMMIT');
