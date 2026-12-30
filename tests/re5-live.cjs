@@ -1,6 +1,7 @@
 const assert = require('node:assert/strict')
 const { execFileSync } = require('node:child_process')
 const { createHash } = require('node:crypto')
+const { existsSync } = require('node:fs')
 const { chromium } = require('playwright')
 
 const [, , project, commit] = process.argv
@@ -59,7 +60,9 @@ const dataHashes = () => [
 ]
 
 async function run() {
-  const browser = await chromium.launch()
+  const browser = await chromium.launch(
+    process.platform === 'win32' && !existsSync(chromium.executablePath()) ? { channel: 'msedge' } : {}
+  )
   try {
     const admin = await browser.newPage()
     await admin.goto(base + 'admin/')
