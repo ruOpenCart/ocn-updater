@@ -9,6 +9,7 @@ final class Updater {
     private const RE2 = '4.1.0.4.RE2';
     private const RE3 = '4.1.0.4.RE3';
     private const RE4 = '4.1.0.4.RE4';
+    private const RE6 = '4.1.0.4.RE6';
     private const RE5 = '4.1.0.4.RE5';
     private const SCSS = 'catalog/view/stylesheet/stylesheet.scss';
     private const CSS = 'catalog/view/stylesheet/stylesheet.css';
@@ -48,7 +49,7 @@ final class Updater {
     // The marker can already have changed when the final COMMIT was interrupted.
     private function selectStep(): void {
         $edition = defined('OCN_RE_VERSION') ? OCN_RE_VERSION : '';
-        if (!in_array($edition, [self::RE2,self::RE3,self::RE4,self::RE5], true)) return;
+        if (!in_array($edition, [self::RE2,self::RE3,self::RE4,self::RE5,self::RE6], true)) return;
         $pending = $this->sql("SELECT id FROM $this->table WHERE phase IN ('applying','undoing')")->rows;
         if (count($pending) > 1) throw new \RuntimeException('Ambiguous recovery');
         $pendingId = (int)($pending[0]['id'] ?? 0);
@@ -57,6 +58,7 @@ final class Updater {
                 self::RE2 => 2,
                 self::RE3 => 3,
                 self::RE4 => 4,
+                self::RE5 => 5,
                 default => 0,
             };
             if (!$newest || $pendingId ||
@@ -70,16 +72,19 @@ final class Updater {
             self::RE2 => 2,
             self::RE3 => $this->previous ? 2 : 3,
             self::RE4 => $this->previous || !is_file(__DIR__ . '/patch5.php') ? 3 : 4,
-            self::RE5 => 4,
+            self::RE5 => $this->previous || !is_file(__DIR__ . '/patch6.php') ? 4 : 5,
+            self::RE6 => 5,
         };
         [$this->from, $this->to] = match ($this->slot) {
             2 => [self::RE2, self::RE3],
             3 => [self::RE3, self::RE4],
             4 => [self::RE4, self::RE5],
+            5 => [self::RE5, self::RE6],
             default => throw new \RuntimeException('Unknown migration'),
         };
         $bridge = require __DIR__ . '/patch' . ($this->slot + 1) . '.php';
         if ($bridge['from'] !== $this->from || $bridge['to'] !== $this->to ||
+            ($this->slot === 5 && ($bridge['schema'] ?? null) !== ['lazy'=>['re6_job','re6_domain'], 'rollback'=>'keep']) ||
             ($this->slot === 2 && $bridge['admin'] !== self::ADMIN_TARGET)) {
             throw new \RuntimeException('Unknown migration');
         }
@@ -117,7 +122,7 @@ final class Updater {
                 3 => ($info['format'] ?? null) === 1 && is_array($info['packages'] ?? null)
                     && is_array($info['files'] ?? null)
                     && array_filter($info['files'], static fn($name) => !str_starts_with($name,'extension/ocn_'), ARRAY_FILTER_USE_KEY) === $bridge['core'],
-                4 => ($info['format'] ?? null) === 1 && is_array($info['packages'] ?? null) && is_array($info['files'] ?? null),
+                4, 5 => ($info['format'] ?? null) === 1 && is_array($info['packages'] ?? null) && is_array($info['files'] ?? null),
             };
             $updated = $valid ? $this->updatedInventory($data, $this->from, $this->to) : '';
             $valid = $valid && $updated !== '';
@@ -205,13 +210,14 @@ final class Updater {
             $name === 'system/library/retention_history.php' => [DIR_SYSTEM, 'library/retention_history.php'],
             $name === 'system/library/retention_comparison.php' => [DIR_SYSTEM, 'library/retention_comparison.php'],
             $name === 'system/library/mail/smtp.php' => [DIR_SYSTEM, 'library/mail/smtp.php'],
+            $this->slot === 5 && $name === 'system/library/re_jobs.php' => [DIR_SYSTEM, 'library/re_jobs.php'],
             $name === 'system/library/re_thumbnail.php' => [DIR_SYSTEM, 'library/re_thumbnail.php'],
             $name === 'system/library/re_scheduler.php' => [DIR_SYSTEM, 'library/re_scheduler.php'],
             $name === 'system/library/re_index.php' => [DIR_SYSTEM, 'library/re_index.php'],
             $name === 'system/library/session/re_db.php' => [DIR_SYSTEM, 'library/session/re_db.php'],
             $name === self::CSS, $name === self::SCSS, in_array($name, self::CORE, true) => [DIR_OPENCART, $name],
             $name === 'system/library/cart/cart.php' => [DIR_SYSTEM, 'library/cart/cart.php'],
-            $this->slot === 4 && in_array($name, ['system/library/db.php', 'system/engine/event.php'], true)
+            $this->slot >= 4 && in_array($name, ['system/library/db.php', 'system/engine/event.php'], true)
                 => [DIR_SYSTEM, substr($name, 7)],
             $name === 'system/ocn-integrity.json' => [DIR_SYSTEM, 'ocn-integrity.json'],
             $name === 'system/startup.php' => [DIR_SYSTEM, 'startup.php'],
@@ -349,7 +355,7 @@ final class Updater {
         $check('PHP', $runtime['php_8_1'] && $runtime['opcache'], PHP_VERSION . ' · ≥ 8.1');
         $requirementsOk = true;
         $modulesOk = true;
-        if ($this->slot === 4 && !$recovery) {
+        if ($this->slot >= 4 && !$recovery) {
             $missing = array_keys(array_filter(array_slice($runtime, 2), static fn($ok) => !$ok));
             $requirementsOk = !$missing;
             $check($this->t('Требования PHP для обновления', 'PHP requirements for updating'), $requirementsOk,
@@ -362,8 +368,15 @@ final class Updater {
                     $incompatible ? implode(', ', array_column($incompatible, 'code')) : count($installed) . ' · OK');
             }
         }
+        if ($this->slot === 5 && $undo && !$recovery) {
+            $table = $p . 're6_job';
+            $idle = !$this->sql("SELECT 1 FROM information_schema.tables WHERE table_schema=DATABASE() AND table_name='$table'")->row
+                || !$this->sql("SELECT 1 FROM $table WHERE state IN ('queued','running','paused') LIMIT 1")->row;
+            $check($this->t('Фоновые задания', 'Background jobs'), $idle, $idle ? 'OK' :
+                $this->t('Завершите или отмените задания до отката.', 'Complete or cancel jobs before rollback.'));
+        }
         $tables = ['event','extension','extension_path','extension_install','setting','ocn_updater'];
-        if ($this->slot === 4) $tables[] = 'modification';
+        if ($this->slot >= 4) $tables[] = 'modification';
         $names = array_map(fn($name) => $this->quote($p . $name), $tables);
         $count = $this->sql("SELECT COUNT(*) AS n FROM information_schema.TABLES WHERE TABLE_SCHEMA=DATABASE() AND ENGINE='InnoDB' AND TABLE_NAME IN (" . implode(',', $names) . ")")->row['n'];
         $packet = (int)$this->sql('SELECT @@max_allowed_packet AS n')->row['n'];
@@ -418,7 +431,7 @@ final class Updater {
         if (!$recovery && !$atTarget) {
             $copies = $this->overrides($files);
             try {
-                if ($this->slot === 4 && $requirementsOk) {
+                if ($this->slot >= 4 && $requirementsOk) {
                     require_once __DIR__ . '/ocmod.php';
                     $copies = array_unique([...$copies, ...Ocmod::conflicts($this->db, $files)]);
                 }
@@ -438,13 +451,15 @@ final class Updater {
         $ok = !in_array(false, array_column($checks,'ok'), true);
         $state = $recovery ? 'recovery' : (!$ok ? 'blocked' : ($undo ? 'applied' : ($atTarget ? 'current' : ($phase ?: 'ready'))));
         return compact('current','target','state','checks','files','components') + [
-            'from'=>$this->from, 'previous'=>match ($this->slot) {4 => self::RE3, 3 => self::RE2, default => self::RE1},
+            'from'=>$this->from, 'previous'=>match ($this->slot) {5 => self::RE4, 4 => self::RE3, 3 => self::RE2, default => self::RE1},
             'can_previous'=>$this->slot > 1 && $edition === $this->from && !$undo && !$recovery
                 && (bool)$this->sql("SELECT id FROM $this->table WHERE id=" . ($this->slot - 1) . " AND phase='applied'")->row,
             'backup'=>$j['created'] ?? '', 'can_apply'=>$ok && !$undo && !$recovery && !$atTarget,
             'can_rollback'=>$ok && ($undo || $recovery),
             'diagnostics'=>[
                 'database'=>$databaseOk,
+                'phase'=>$phase ?: 'none',
+                'restore'=>$recovery ? 'admin_or_cli' : ($undo ? 'admin' : 'independent_backup'),
                 'modules'=>isset($installed) ? $modulesOk : null,
                 'ocmod'=>!$recovery && !$atTarget && $requirementsOk ? $ocmodOk : null,
                 'files'=>['checked'=>count($files), 'changed_or_unreadable'=>count($bad), 'not_writable'=>count($readOnly)],
@@ -497,6 +512,12 @@ final class Updater {
             if ($helper !== false && $caller !== false && $helper < $caller) {
                 [$files[$helper], $files[$caller]] = [$files[$caller], $files[$helper]];
             }
+        }
+        if ($restore && $this->slot === 5) {
+            // Restore consumers before removing new helper classes.
+            $files = array_reverse($files);
+            $files = array_values(array_diff($files, ['system/startup.php']));
+            $files[] = 'system/startup.php';
         }
         // Write the version marker last in both directions.
         foreach ($files as $name) {
@@ -629,6 +650,13 @@ final class Updater {
                     $jobs[] = $key;
                 }
             }
+            if ($this->slot === 5) {
+                $key = 're6_' . sha1(DB_DATABASE . DB_PREFIX);
+                if ((int)$this->sql("SELECT GET_LOCK('$key',0) AS acquired")->row['acquired'] !== 1) {
+                    throw new \RuntimeException('Update in progress');
+                }
+                $jobs[] = $key;
+            }
             $prefix = DB_PREFIX;
             if ($this->sql("SELECT 1 FROM information_schema.tables WHERE table_schema=DATABASE() AND table_name='{$prefix}ocn_snapshots'")->row
                 && $this->sql("SELECT 1 FROM {$prefix}ocn_snapshots WHERE slot='pending'")->row) {
@@ -656,7 +684,7 @@ final class Updater {
             $this->sql('START TRANSACTION');
             if (!$undo && $this->slot === 1 && $this->performanceSettings(true)) throw new \RuntimeException('Performance setting conflict');
             if ($this->records(true) !== $before) throw new \RuntimeException('Registration changed');
-            if ($this->slot === 4 && $report['state'] !== 'recovery') {
+            if ($this->slot >= 4 && $report['state'] !== 'recovery') {
                 require_once __DIR__ . '/ocmod.php';
                 if ($this->overrides($report['files']) || Ocmod::conflicts($this->db, $report['files'], true)) {
                     throw new \RuntimeException('conflict');

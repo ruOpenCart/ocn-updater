@@ -7,7 +7,7 @@ require_once __DIR__ . '/components.php';
 
 /** The audit trail deliberately excludes request bodies, URLs, traces and credentials. */
 final class Activity {
-    private const ERRORS = ['network','missing','rate_limit','unverified','incompatible','conflict',
+    private const ERRORS = ['network','missing','forbidden','rate_limit','unverified','incompatible','conflict',
         'busy','backup','changed','failed','recovery','schema','data','interrupted'];
     private string $log = DB_PREFIX . 'ocn_update_log';
     private string $timer = DB_PREFIX . 'ocn_update_schedule';
@@ -60,7 +60,10 @@ final class Activity {
             'after' => $version($row['after']),
             'error' => $row['error'] === '' || in_array($row['error'], self::ERRORS, true) ? $row['error'] : 'failed'
         ];
-        $checks = [];
+        $checks = [
+            'phase'=>in_array($preflight['phase'] ?? '', ['applying','undoing','applied','rolled_back'], true) ? $preflight['phase'] : 'none',
+            'restore'=>in_array($preflight['restore'] ?? '', ['admin','admin_or_cli','independent_backup'], true) ? $preflight['restore'] : 'unknown'
+        ];
         foreach (['database', 'modules', 'ocmod'] as $name) {
             $value = $preflight[$name] ?? null;
             $checks[$name] = is_bool($value) ? $value : null;

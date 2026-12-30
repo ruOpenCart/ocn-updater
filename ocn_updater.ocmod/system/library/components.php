@@ -90,7 +90,7 @@ final class Components {
             });
         }
         if ($this->pending() || $this->query("SELECT id FROM {$this->p}ocn_updater
-            WHERE id IN (1,2,3,4) AND phase IN ('applying','undoing','applied')")->rows) throw new Failure('conflict');
+            WHERE id IN (1,2,3,4,5) AND phase IN ('applying','undoing','applied')")->rows) throw new Failure('conflict');
     }
 
     public function listing(): array {
@@ -119,7 +119,9 @@ final class Components {
             $rows[] = [
                 'code'=>$code, 'name'=>$item['name'] ?? $code,
                 'current'=>$item['version'], 'latest'=>$release['version'] ?? '',
-                'url'=>$release['url'] ?? '', 'state'=>$state, 'checked'=>$cache['checked'] ?? '',
+                'url'=>$release['url'] ?? '', 'state'=>$state, 'checked'=>isset($release['version']) ? ($cache['checked'] ?? '') : '',
+                'stale'=>isset($release['version']) && (isset($release['error']) || strtotime(($cache['checked'] ?? '1970-01-01') . ' UTC') < time() - 172800),
+                'retry'=>($release['retry_at'] ?? 0) > time() ? gmdate('Y-m-d H:i:s', $release['retry_at']) : '',
                 'backup'=>$b['created'] ?? '', 'previous'=>$b['previous'] ?? '',
                 'revision'=>hash('sha256', serialize([$item, $cache, $b])),
                 'migration'=>$migration, 'can_preview'=>!$pending && $state === 'available',
@@ -146,11 +148,29 @@ final class Components {
         return $count;
     }
 
+    // Preserve the last verified version and timestamp, but invalidate its installation plan.
+    private function stale(string $code, string $reason, ?string $expected = null): void {
+        $row = $this->query("SELECT report FROM {$this->p}ocn_releases WHERE code='$code'")->row;
+        if (!$row) return;
+        $old = json_decode($row['report'], true, 8);
+        if ($expected !== null && ($old['version'] ?? '') !== $expected) return;
+        unset($old['preview']);
+        $old['error'] = $reason;
+        $old['retry_at'] = $this->github->retryAt();
+        $json = $this->quote(json_encode($old, JSON_THROW_ON_ERROR));
+        $this->query("UPDATE {$this->p}ocn_releases SET report=$json WHERE code='$code' AND BINARY report=" . $this->quote($row['report']));
+    }
+
     public function refresh(string $code = '', bool $automatic = false): void {
         $items = $this->installed();
         if ($code !== '' && !isset($items[$code])) throw new Failure('changed');
         // A failed catalogue request must not discard the last successful checks.
-        $this->github->catalog();
+        try {
+            $this->github->catalog();
+        } catch (Failure $e) {
+            foreach ($code === '' ? array_keys($items) : [$code] as $key) $this->stale($key, Activity::reason($e));
+            throw $e;
+        }
         $activity = new Activity($this->db);
         $cache = array_column($this->query("SELECT code,report FROM {$this->p}ocn_releases")->rows, 'report', 'code');
         $firstError = '';
@@ -164,7 +184,11 @@ final class Components {
                 $r = ['error'=>Activity::reason($e)];
                 if ($r['error'] !== 'missing') $firstError = $firstError ?: $r['error'];
             }
-            $this->query("REPLACE INTO {$this->p}ocn_releases VALUES ('$key',UTC_TIMESTAMP()," . $this->quote(json_encode($r, JSON_THROW_ON_ERROR)) . ")");
+            if (isset($r['error'], $cache[$key])) {
+                $this->stale($key, $r['error']);
+            } else {
+                $this->query("REPLACE INTO {$this->p}ocn_releases VALUES ('$key',UTC_TIMESTAMP()," . $this->quote(json_encode($r, JSON_THROW_ON_ERROR)) . ")");
+            }
             if (!$automatic || isset($r['error'])) {
                 $activity->record('refresh', $key, $items[$key]['version'], $r['version'] ?? '', $r['error'] ?? '');
             }
@@ -430,9 +454,16 @@ final class Components {
 
     private function change(string $code, string $revision, bool $undo, bool $preview = false): void {
         $row = array_column($this->listing(), null, 'code')[$code] ?? throw new Failure('changed');
-        (new Activity($this->db))->track($preview ? 'preview' : ($undo ? 'restore' : 'update'),
-            $code, $row['current'], $undo ? $row['previous'] : $row['latest'],
-            fn() => $this->executeChange($code, $revision, $undo, $preview));
+        try {
+            (new Activity($this->db))->track($preview ? 'preview' : ($undo ? 'restore' : 'update'),
+                $code, $row['current'], $undo ? $row['previous'] : $row['latest'],
+                fn() => $this->executeChange($code, $revision, $undo, $preview));
+        } catch (Failure $e) {
+            if (!$undo && in_array($e->getMessage(), ['rate_limit','forbidden','network','unverified','missing'], true)) {
+                $this->stale($code, $e->getMessage(), $row['latest']);
+            }
+            throw $e;
+        }
     }
 
     private function executeChange(string $code, string $revision, bool $undo, bool $preview): void {
@@ -443,7 +474,7 @@ final class Components {
             $row = array_column($this->listing(), null, 'code')[$code] ?? [];
             $action = $preview ? 'can_preview' : ($undo ? 'can_restore' : 'can_update');
             if (empty($row[$action]) || !hash_equals($row['revision'], $revision)) throw new Failure('changed');
-            $bridges = array_column($this->query("SELECT id,phase FROM {$this->p}ocn_updater WHERE id IN (1,2,3,4)
+            $bridges = array_column($this->query("SELECT id,phase FROM {$this->p}ocn_updater WHERE id IN (1,2,3,4,5)
                 AND phase IN ('applying','undoing','applied')")->rows, 'phase', 'id');
             if (array_intersect($bridges, ['applying','undoing'])) throw new Failure('busy');
             // The first bridge owns Admin files. The second only records its version.
@@ -456,11 +487,11 @@ final class Components {
             $j = $pending ? $this->snapshot($code, 'pending') : $this->prepare($code, $undo, $temp, $revision, $next);
             [$old,$new] = $this->unpack($j, $temp);
             if (($bridges[1] ?? $bridges[2] ?? false) && $code === 'ocn_admin' && (
-                !defined('OCN_RE_VERSION') || !in_array(OCN_RE_VERSION, ['4.1.0.4.RE3', '4.1.0.4.RE4', '4.1.0.4.RE5'], true) ||
+                !defined('OCN_RE_VERSION') || !in_array(OCN_RE_VERSION, ['4.1.0.4.RE3', '4.1.0.4.RE4', '4.1.0.4.RE5', '4.1.0.4.RE6'], true) ||
                 $old->meta['version'] !== '1.1.0' || $new->meta['version'] !== '1.2.0' || $next
             )) throw new Failure('conflict');
             if ($code === 'ocn_updater') {
-                Package::selfTransition($old, $new, isset($bridges[1]), isset($bridges[2]), isset($bridges[3]), isset($bridges[4]));
+                Package::selfTransition($old, $new, isset($bridges[1]), isset($bridges[2]), isset($bridges[3]), isset($bridges[4]), isset($bridges[5]));
                 if (($j['schema'] ?? []) !== [] || !preg_match('/^[a-f0-9]{32}$/D', $j['write_id'] ?? '')) throw new Failure('backup');
             }
             if (!$pending) {

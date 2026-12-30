@@ -26,12 +26,14 @@ function curl_init(string $url): object {
     check((bool)$queue, 'Unexpected request');
     $response = array_shift($queue);
     check($response[0] === $url, 'Unexpected source');
-    return (object)['status' => $response[1], 'data' => $response[2] ?? '', 'location' => $response[3] ?? ''];
+    return (object)['status' => $response[1], 'data' => $response[2] ?? '', 'headers'=>$response[4] ?? [], 'location' => $response[3] ?? ''];
 }
 
 function curl_setopt_array(object $ch, array $options): bool {
     check($options[CURLOPT_FOLLOWLOCATION] === false && $options[CURLOPT_SSL_VERIFYPEER] &&
         $options[CURLOPT_SSL_VERIFYHOST] === 2, 'Unsafe cURL settings');
+    foreach ($ch->headers as $line) ($options[CURLOPT_HEADERFUNCTION])($ch, $line);
+    $GLOBALS['sentHeaders'] = $options[CURLOPT_HTTPHEADER];
     $ch->callback = $options[CURLOPT_WRITEFUNCTION];
     return true;
 }
@@ -64,8 +66,8 @@ if (is_file($manifest)) {
     check(!array_diff($expected, $codes, ['ocn_backup']), 'An RE package is missing');
 }
 $queue = [];
-fails('missing', fn() => $github->direct('ocn_other'));
-fails('missing', fn() => $github->direct('../opencart'));
+fails('missing', fn() => (new Github())->direct('ocn_other'));
+fails('missing', fn() => (new Github())->direct('../opencart'));
 $zip = "PK\x03\x04" . 'archive';
 $digest = hash('sha256', $zip);
 foreach (['ocn_backup', ...$codes] as $code) {
@@ -88,36 +90,44 @@ foreach (['ocn_backup', ...$codes] as $code) {
     $release = ['draft' => false, 'prerelease' => false, 'tag_name' => $tag,
         'assets' => [['name' => 'ocn_language_russian.install.zip'], $metadata]];
     $queue[] = [$api, 200, json_encode($release)];
-    $result = $github->direct($code);
+    $result = (new Github())->direct($code);
     check($result === ['version' => ltrim($tag, 'v'), 'url' => "https://github.com/ruOpenCart/$repo/releases/tag/$tag",
         'asset' => $asset, 'sha256' => $digest], 'Wrong release for ' . $code);
     $catalog[$code] = $result;
     if ($code === 'ocn_admin') {
         foreach (['1.0.0', 'v01.0.0', 'v1.0.0-beta.1', 'v1.0.0+foo', 'v1.0.0/../bad'] as $badTag) {
             $queue[] = [$api, 200, json_encode(['tag_name' => $badTag] + $release)];
-            fails('missing', fn() => $github->direct($code));
+            fails('missing', fn() => (new Github())->direct($code));
         }
     }
 }
 foreach ([['draft' => true], ['prerelease' => true], ['assets' => []], ['tag_name' => 'v4.1.0.4.RE1']] as $change) {
     $queue[] = [$api, 200, json_encode($change + $release)];
-    fails('missing', fn() => $github->direct('re'));
+    fails('missing', fn() => (new Github())->direct('re'));
 }
 foreach ([['size' => 67108865], ['digest' => null], ['digest' => 'md5:' . $digest], ['browser_download_url' => 'https://other.test/']] as $change) {
     $queue[] = [$api, 200, json_encode(['assets' => [$change + $metadata]] + $release)];
-    fails('unverified', fn() => $github->direct('re'));
+    fails('unverified', fn() => (new Github())->direct('re'));
 }
 foreach ([0 => 'network', 404 => 'missing', 503 => 'network', 302 => 'unverified', 200 => 'network'] as $status => $reason) {
     $queue[] = [$api, $status, 'bad JSON'];
-    fails($reason, fn() => $github->direct('re'));
+    fails($reason, fn() => (new Github())->direct('re'));
 }
 foreach ([403, 429] as $status) {
     $limited = new Github();
-    $queue[] = [$api, $status];
+    $queue[] = [$api, $status, '', '', ['X-RateLimit-Remaining: 0', 'X-RateLimit-Reset: 2000000000']];
     fails('rate_limit', fn() => $limited->direct('re'));
+    check($limited->retryAt() === 2000000000, 'Rate limit reset');
     fails('rate_limit', fn() => $limited->direct('ocn_admin'));
 }
 
+$queue[] = [$api, 403];
+fails('forbidden', fn() => (new Github())->direct('re'));
+$queue[] = [$api, 429, '', '', ['retry-after: 120']];
+$client = new Github();
+$now = time();
+fails('rate_limit', fn() => $client->direct('re'));
+check($client->retryAt() >= $now + 120, 'Retry-After ignored');
 $endpoint = 'https://opencart.name/updates/v1.json';
 $document = ['format'=>1,'generated_at'=>gmdate('Y-m-d\TH:i:s\Z'),'packages'=>$catalog];
 $queue[] = [$endpoint, 200, json_encode($document)];
@@ -135,25 +145,25 @@ $path = tempnam(sys_get_temp_dir(), 'ocn-test-');
 $redirect = 'https://release-assets.githubusercontent.com/github-production-release-asset/123/abc?x=1';
 try {
     foreach (['asset', 'url', 'sha256'] as $field) {
-        fails('unverified', fn() => $github->download('re', [$field => ''] + $result, $path));
+        fails('unverified', fn() => (new Github())->download('re', [$field => ''] + $result, $path));
     }
     $queue[] = [$api, 200, json_encode($release)];
-    fails('unverified', fn() => $github->download('re', ['sha256'=>str_repeat('b',64)] + $result, $path));
+    fails('unverified', fn() => (new Github())->download('re', ['sha256'=>str_repeat('b',64)] + $result, $path));
     foreach (['http://objects.githubusercontent.com/a', 'https://release-assets.githubusercontent.com.invalid/a',
         'https://objects.githubusercontent.com@other.test/path', 'https://localhost/a', 'file:///tmp/foo'] as $url) {
         $queue[] = [$api, 200, json_encode($release)];
     $queue[] = [$asset, 302, '', $url];
-        fails('unverified', fn() => $github->download('re', $result, $path));
+        fails('unverified', fn() => (new Github())->download('re', $result, $path));
     }
     $queue[] = [$api, 200, json_encode($release)];
     $queue[] = [$asset, 200, $zip . 'extra'];
-    fails('unverified', fn() => $github->download('re', $result, $path));
+    fails('unverified', fn() => (new Github())->download('re', $result, $path));
     check(file_get_contents($path) === '', 'Bad archive retained');
     $queue[] = [$api, 200, json_encode($release)];
     $queue[] = [$asset, 302, 'Ignore redirect body', $redirect];
     $queue[] = [$redirect, 200, str_split($zip, 3)];
-    $github->download('re', $result, $path);
-    fails('unverified', fn() => $github->download('re', $result, $path));
+    (new Github())->download('re', $result, $path);
+    fails('unverified', fn() => (new Github())->download('re', $result, $path));
     check(file_get_contents($path) === $zip, 'Wrong archive');
     check(!$queue, 'Unconsumed responses');
 } finally {
@@ -171,7 +181,7 @@ $via = $entry('1.3.0',['1.2.0']);
 $index = ['format'=>2,'generated_at'=>gmdate('Y-m-d\TH:i:s\Z'),'packages'=>[$code=>[$latest,$via]]];
 $load = function(array $index) use (&$queue,$v2,$github,$code,$latest) {
     $queue[] = [$v2,200,json_encode($index)];
-    return $github->path($code,'1.2.0',$latest);
+    return (new Github())->path($code,'1.2.0',$latest);
 };
 $route = $load($index);
 check(array_column($route,'version')===['1.3.0','1.4.0'],'Exchange bridge');
@@ -195,17 +205,38 @@ $bad=$index;
 $bad['generated_at']='2020-01-01T00:00:00Z';
 fails('unverified',fn()=>$load($bad));
 $queue[]=[$v2,404];
-fails('network',fn()=>$github->path($code,'1.2.0',$latest));
+fails('missing',fn()=>(new Github())->path($code,'1.2.0',$latest));
 $tagApi='https://api.github.com/repos/ruOpenCart/ocn-exchange/releases/tags/v1.3.0';
 $queue[]=[$tagApi,200,json_encode($release)];
-fails('missing',fn()=>$github->direct($code,'1.3.0'));
+fails('missing',fn()=>(new Github())->direct($code,'1.3.0'));
 $release['tag_name']='v1.3.0';
 $release['assets']=[['name'=>'ocn_exchange.ocmod.zip','browser_download_url'=>$via['asset']]+$metadata];
 $queue[]=[$tagApi,200,json_encode($release)];
 $queue[]=[$via['asset'],200,$zip];
 $tmp=tempnam(sys_get_temp_dir(),'ocn-tag-');
 try {
-    $github->download($code,$route[0],$tmp,true);
+    (new Github())->download($code,$route[0],$tmp,true);
     check(!$queue && file_get_contents($tmp)===$zip,'Pinned tag ZIP');
 } finally { unlink($tmp); }
+define('DIR_CACHE', __DIR__ . '/ocn-etag-' . bin2hex(random_bytes(8)) . '/');
+mkdir(DIR_CACHE);
+try {
+    $client = new Github();
+    $queue[]=[$tagApi,200,json_encode($release),'',['ETag: W/"release"']];
+    $first = $client->direct($code,'1.3.0');
+    check($first === $client->direct($code,'1.3.0'), 'Duplicate request');
+    $queue[]=[$tagApi,304];
+    check($first === (new Github())->direct($code,'1.3.0'), 'Invalid 304 result');
+    check(in_array('If-None-Match: W/"release"', $sentHeaders, true), 'Validator missing');
+    foreach ([403=>'forbidden', 429=>'rate_limit', 0=>'network'] as $status=>$reason) {
+        $queue[]=[$tagApi,$status];
+        fails($reason, fn()=>(new Github())->direct($code,'1.3.0'));
+    }
+    $queue[]=[$api,304];
+    fails('network',fn()=>(new Github())->direct('re'));
+    check(!$queue, 'Missing transport verification');
+} finally {
+    foreach (glob(DIR_CACHE . '*.json') as $path) unlink($path);
+    rmdir(DIR_CACHE);
+}
 echo "OK: v1 and v2, Exchange route, missing bridges, independent GitHub checks, stable releases, rate limits, redirects and verified ZIP staging\n";

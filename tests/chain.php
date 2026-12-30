@@ -37,6 +37,7 @@ try {
         file_put_contents($tmp,$archives['1.4.0']);
         $queue = [[$tagApi,200,json_encode($release)],[$via['asset'],200,$archives['1.3.0'].($corrupted?'x':'')]];
         if ($corrupted) {
+            array_shift($queue); // The verified metadata is shared, the ZIP must be fetched again.
             fails('unverified',$plan);
         } else {
             $steps=$plan();

@@ -91,6 +91,8 @@
             <h2 class="card-header h5" id="updater-actions">{{ text_safety }}</h2>
             <div class="card-body">
               <p>{{ text_local }} <strong>{{ report.from|escape }} → {{ report.target|escape }}</strong></p>
+              {% if report.from == '4.1.0.4.RE4' %}<p>{{ text_re_bridge }}</p>{% endif %}
+              {% if report.target == '4.1.0.4.RE6' %}<p>{{ text_re_keep }}</p>{% endif %}
               {% if guard_failed %}<p class="alert alert-danger">{{ error_guard }}</p>{% endif %}
               <p>{{ text_copy }}</p>
               {% if not modify %}
@@ -239,7 +241,9 @@
                     {{ state == 'manual' ? pkg_available : _context['pkg_' ~ state] }}{% if state in ['manual','available'] %} · {{ updater_release.latest|escape }}{% endif %}
                   </span>
                   {% if state == 'manual' %}<small class="d-block">{{ pkg_manual }}</small>{% endif %}
-                  {% if updater_release.checked %}<small class="d-block text-body-secondary">{{ updater_release.checked|escape }} UTC</small>{% endif %}
+                  {% if updater_release.checked %}<small class="d-block text-body-secondary">{{ text_last_check }} · {{ updater_release.checked|escape }} UTC</small>{% endif %}
+                  {% if updater_release.stale %}<small class="d-block text-warning-emphasis">{{ text_stale }}</small>{% endif %}
+                  {% if updater_release.retry %}<small class="d-block">{{ text_retry_at }} {{ updater_release.retry|escape }} UTC</small>{% endif %}
                 {% elseif key == 'kit' %}
                   <span class="text-body-secondary">{{ text_bundled }}</span>
                 {% else %}
@@ -361,7 +365,9 @@
                 <td class="d-block d-lg-table-cell">
                   {% set color = row.state == 'available' ? 'primary' : (row.state == 'current' ? 'success' : (row.state in ['unchecked','newer','manual'] ? 'secondary' : 'warning')) %}
                   <span class="badge text-bg-{{ color }} text-wrap" data-state="{{ row.state|escape }}">{{ _context['pkg_' ~ row.state] }}</span>
-                  {% if row.checked %}<small class="d-block text-body-secondary mt-1">{{ row.checked|escape }} UTC</small>{% endif %}
+                  {% if row.checked %}<small class="d-block text-body-secondary mt-1">{{ text_last_check }} · {{ row.checked|escape }} UTC</small>{% endif %}
+                  {% if row.stale %}<small class="d-block text-warning-emphasis">{{ text_stale }}</small>{% endif %}
+                  {% if row.retry %}<small class="d-block">{{ text_retry_at }} {{ row.retry|escape }} UTC</small>{% endif %}
                   {% if row.chain %}
                     <div class="small mt-2 fw-semibold text-break">{{ row.current|escape }} → {{ row.chain|join(' → ')|escape }}</div>
                     <div class="small">{{ text_chain }}</div>

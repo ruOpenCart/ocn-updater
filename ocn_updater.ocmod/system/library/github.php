@@ -26,6 +26,55 @@ final class Github {
     private const INDEX = 'https://opencart.name/updates/v2.json';
     private ?array $packages = null;
     private bool $limited = false;
+    private array $responses = [];
+    private int $retryAt = 0;
+
+    public function retryAt(): int {
+        return $this->retryAt;
+    }
+
+    private function reject(int $status, array $headers): never {
+        $retry = $headers['retry-after'] ?? '';
+        $reset = $headers['x-ratelimit-reset'] ?? '';
+        $exhausted = ($headers['x-ratelimit-remaining'] ?? '') === '0';
+        if ($status === 403 && !$exhausted && $retry === '') {
+            throw new \RuntimeException('forbidden');
+        }
+        $this->limited = true;
+        $after = preg_match('/^\d{1,8}$/D', $retry) ? time() + (int)$retry :
+            (preg_match('/^[A-Za-z]{3}, .* GMT$/D', $retry) ? (int)strtotime($retry) : 0);
+        $until = $exhausted && preg_match('/^\d{1,10}$/D', $reset) ? (int)$reset : 0;
+        $this->retryAt = max($after, $until);
+        throw new \RuntimeException('rate_limit');
+    }
+
+    // Cache only public metadata. A new request must receive 200 or 304 from the same URL.
+    private function metadata(string $url): string {
+        if (isset($this->responses[$url])) return $this->responses[$url];
+        $path = defined('DIR_CACHE') ? DIR_CACHE . 'ocn-updater-' . hash('sha256', $url) . '.json' : '';
+        $cached = [];
+        if ($path && !is_link($path) && is_file($path) && filesize($path) <= self::MAX_JSON * 3) {
+            $record = json_decode((string)@file_get_contents($path), true, 4);
+            if (is_string($record['etag'] ?? null) && self::validTag($record['etag'])
+                && is_string($record['body'] ?? null) && strlen($record['body']) <= self::MAX_JSON
+                && ($record['sha256'] ?? null) === hash('sha256', $url . "\n" . $record['etag'] . "\n" . $record['body'])) {
+                $cached = $record;
+            }
+        }
+        $etag = '';
+        $body = $this->request($url, null, $cached, $etag);
+        if ($path && self::validTag($etag) && is_writable(dirname($path))) {
+            $data = json_encode(['etag'=>$etag, 'body'=>$body, 'sha256'=>hash('sha256', $url . "\n" . $etag . "\n" . $body)]);
+            $tmp = $path . '.' . bin2hex(random_bytes(8));
+            if ($data !== false && @file_put_contents($tmp, $data, LOCK_EX) === strlen($data)) @rename($tmp, $path);
+            if (is_file($tmp)) @unlink($tmp);
+        }
+        return $this->responses[$url] = $body;
+    }
+
+    private static function validTag(string $tag): bool {
+        return (bool)preg_match('~^(?:W/)?"[!#-\x7e]{1,250}"$~D', $tag);
+    }
 
     /** @return list<string> */
     public function codes(): array {
@@ -54,8 +103,8 @@ final class Github {
 
     private function document(string $url, int $format): array {
         try {
-            $data = json_decode($this->request($url), true, 12, JSON_THROW_ON_ERROR);
-        } catch (\Throwable $e) {
+            $data = json_decode($this->metadata($url), true, 12, JSON_THROW_ON_ERROR);
+        } catch (\JsonException $e) {
             throw new \RuntimeException('network', 0, $e);
         }
         $at = $data['generated_at'] ?? '';
@@ -166,7 +215,7 @@ final class Github {
             throw new \RuntimeException('rate_limit');
         }
         $endpoint = $pinned === null ? 'latest' : 'tags/' . $this->coordinates($code, $pinned)['tag'];
-        $body = $this->request("https://api.github.com/repos/ruOpenCart/$repo/releases/" . $endpoint);
+        $body = $this->metadata("https://api.github.com/repos/ruOpenCart/$repo/releases/" . $endpoint);
         $release = json_decode($body, true, 32);
         if (!is_array($release) || !is_string($release['tag_name'] ?? null)) {
             throw new \RuntimeException('network');
@@ -231,7 +280,7 @@ final class Github {
     }
 
     /** @param resource|null $file */
-    private function request(string $url, $file = null): string {
+    private function request(string $url, $file = null, array $cached = [], string &$etag = ''): string {
         if (!function_exists('curl_init')) {
             throw new \RuntimeException('network');
         }
@@ -244,7 +293,19 @@ final class Github {
             $body = '';
             $length = 0;
             $failed = false;
+            $headers = [];
             $options = [
+                CURLOPT_HEADERFUNCTION => static function ($ch, string $line) use (&$headers): int {
+                    if (str_starts_with($line, 'HTTP/')) $headers = [];
+                    if (str_contains($line, ':')) {
+                        [$key, $value] = explode(':', $line, 2);
+                        $key = strtolower(trim($key));
+                        if (in_array($key, ['etag','retry-after','x-ratelimit-remaining','x-ratelimit-reset'], true)) {
+                            $headers[$key] = trim($value);
+                        }
+                    }
+                    return strlen($line);
+                },
                 CURLOPT_USERAGENT => 'OCN-Updater',
                 CURLOPT_HTTPHEADER => ['Accept: ' . ($file ? 'application/octet-stream' : (in_array($url, [self::CATALOG,self::INDEX], true) ? 'application/json' : 'application/vnd.github+json'))],
                 CURLOPT_CONNECTTIMEOUT => 5,
@@ -270,6 +331,7 @@ final class Github {
                     return $bytes;
                 }
             ];
+            if ($cached) $options[CURLOPT_HTTPHEADER][] = 'If-None-Match: ' . $cached['etag'];
             if (defined('CURLOPT_PROTOCOLS_STR')) {
                 $options[CURLOPT_PROTOCOLS_STR] = 'https';
             } else {
@@ -281,8 +343,7 @@ final class Github {
             $ok = curl_exec($curl);
             $status = curl_getinfo($curl, CURLINFO_HTTP_CODE);
             if ($status === 403 || $status === 429) {
-                $this->limited = true;
-                throw new \RuntimeException('rate_limit');
+                $this->reject($status, $headers);
             }
             if ($status === 404) {
                 throw new \RuntimeException('missing');
@@ -290,7 +351,9 @@ final class Github {
             if (!$ok) {
                 throw new \RuntimeException($failed ? 'unverified' : 'network');
             }
+            if ($status === 304 && $cached && ($headers['etag'] ?? $cached['etag']) === $cached['etag']) return $cached['body'];
             if ($status === 200) {
+                $etag = $headers['etag'] ?? '';
                 return $body;
             }
             if (!in_array($status, [301, 302, 303, 307, 308], true)) {

@@ -71,7 +71,7 @@ final class Package {
     }
 
     /** Both sides must understand the same pending snapshot and the same recovery entry points. */
-    public static function selfTransition(self $old, self $new, bool $ownsBridge, bool $ownsRe3 = false, bool $ownsRe4 = false, bool $ownsRe5 = false): void {
+    public static function selfTransition(self $old, self $new, bool $ownsBridge, bool $ownsRe3 = false, bool $ownsRe4 = false, bool $ownsRe5 = false, bool $ownsRe6 = false): void {
         foreach ([$old,$new] as $pkg) {
             if (($pkg->meta['code'] ?? '') !== 'ocn_updater' || ($pkg->meta['ocn_self_update'] ?? null) !== 1
                 || ($pkg->meta['ocn_schema'] ?? null) !== ['format'=>1, 'from'=>[], 'tables'=>[]]) {
@@ -90,7 +90,7 @@ final class Package {
         if ($ownsBridge && $old->files['system/library/patch.php'] !== $new->files['system/library/patch.php']) {
             throw new \RuntimeException('conflict');
         }
-        foreach ([3=>$ownsRe3, 4=>$ownsRe4, 5=>$ownsRe5] as $edition=>$owns) {
+        foreach ([3=>$ownsRe3, 4=>$ownsRe4, 5=>$ownsRe5, 6=>$ownsRe6] as $edition=>$owns) {
             $path = "system/library/patch$edition.php";
             if ($owns && (empty($old->files[$path]) || ($new->files[$path] ?? null) !== $old->files[$path])) {
                 throw new \RuntimeException('conflict');

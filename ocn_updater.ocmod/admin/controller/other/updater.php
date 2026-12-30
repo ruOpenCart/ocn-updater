@@ -558,7 +558,7 @@ class Updater extends \Opencart\System\Engine\Controller {
 			}
 		} catch (\Throwable $e) {
 			$error = $e instanceof \RuntimeException ? $e->getMessage() : '';
-			$allowed = ['network', 'missing', 'rate_limit', 'unverified', 'incompatible', 'conflict', 'busy', 'backup', 'point', 'changed', 'failed', 'recovery', 'schema', 'data'];
+			$allowed = ['network', 'missing', 'forbidden', 'rate_limit', 'unverified', 'incompatible', 'conflict', 'busy', 'backup', 'point', 'changed', 'failed', 'recovery', 'schema', 'data'];
 			$notice = 'package_error_' . (in_array($error, $allowed, true) ? $error : 'failed');
 		}
 
