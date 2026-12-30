@@ -233,12 +233,41 @@ class Updater extends \Opencart\System\Engine\Controller {
 		$this->response->setOutput($json . "\n");
 	}
 
+	// CLI recovery and the web server do not share OPcache. Never replay a write.
+	private function refreshRecoveredCore(): bool {
+		if (($this->request->server['REQUEST_METHOD'] ?? '') !== 'GET'
+			|| isset($this->request->get['ocn_reloaded']) || !defined('OCN_RE_VERSION')
+			|| OCN_RE_VERSION !== '4.1.0.4.RE6' || !function_exists('opcache_invalidate')) {
+			return false;
+		}
+		$file = DIR_SYSTEM . 'startup.php';
+		$source = @file_get_contents($file);
+		if (!$source || !str_contains($source, "define('OCN_RE_VERSION', '4.1.0.4.RE5');")) {
+			return false;
+		}
+		$patch = require dirname(__DIR__, 3) . '/system/library/patch6.php';
+		if (hash('sha256', $source) !== $patch['files']['system/startup.php']['from']) {
+			return false;
+		}
+		foreach ($patch['files'] as $path => $item) {
+			if (!str_ends_with($path, '.php')) continue;
+			$target = str_starts_with($path, 'admin/') ? DIR_APPLICATION . substr($path, 6) : dirname(DIR_SYSTEM) . '/' . $path;
+			if (is_file($target)) @opcache_invalidate($target, true);
+		}
+		return true;
+	}
+
 	public function index(): void {
 		if (!$this->canView()) {
 			$this->response->addHeader('HTTP/1.1 403 Forbidden');
 			return;
 		}
 
+		if ($this->refreshRecoveredCore()) {
+			$this->response->addHeader('Cache-Control: no-store');
+			$this->response->redirect($this->url->link(self::ROUTE, 'user_token=' . $this->session->data['user_token'] . '&ocn_reloaded=1'), 303);
+			return;
+		}
 		$this->response->addHeader('Cache-Control: no-store');
 		$this->load->language(self::ROUTE);
 		$this->document->setTitle($this->language->get('heading_title'));
