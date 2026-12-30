@@ -4,14 +4,34 @@ declare(strict_types=1);
 if (PHP_SAPI !== 'cli') exit;
 require_once __DIR__ . '/ocn_updater.ocmod/system/library/updater.php';
 require_once __DIR__ . '/re3.php';
-$base = $argv[1] ?? __DIR__.'/../re/dist/opencart-4.1.0.4.RE2.zip';
-$target = realpath($argv[2] ?? __DIR__.'/../re/build/updater-base/upload');
-if (!$target) throw new RuntimeException('Run the RE builder with --allow-dirty --prepare-updater first');
-$patch = Re3Bridge::generate($base, $target);
-$legacy = Re3Bridge::legacy($base);
+$re4 = ($argv[1] ?? '') === '--re4';
+if ($re4) {
+    require_once __DIR__ . '/re4.php';
+    $base = $argv[2] ?? __DIR__.'/../re/dist/opencart-4.1.0.4.RE3.zip';
+    $target = realpath($argv[3] ?? __DIR__.'/../re/build/updater-base/upload');
+    if (!$target) throw new RuntimeException('Expected reviewed RE4 upload directory');
+    $patch = Re4Bridge::generate($base, $target);
+    $generated = Re4Bridge::previousFiles($base);
+    $generated['system/library/patch4.php'] = "<?php
+return ".var_export($patch,true).";
+";
+} else {
+    $base = $argv[1] ?? __DIR__.'/../re/dist/opencart-4.1.0.4.RE2.zip';
+    $target = realpath($argv[2] ?? __DIR__.'/../re/build/updater-base/upload');
+    if (!$target) throw new RuntimeException('Run the RE builder with --allow-dirty --prepare-updater first');
+    $patch = Re3Bridge::generate($base, $target);
+    $generated = [
+        'system/library/re_index.php' => file_get_contents($target.'/system/library/re_index.php'),
+        'system/library/patch.php' => Re3Bridge::legacy($base),
+        'system/library/patch3.php' => "<?php
+return ".var_export($patch,true).";
+",
+    ];
+}
 $src = __DIR__.'/ocn_updater.ocmod/';
 $dist = __DIR__.'/dist/';
-if (!is_dir($dist)) mkdir($dist);
+if ($re4) $dist .= json_decode(file_get_contents($src.'install.json'), true, 16, JSON_THROW_ON_ERROR)['version'].'/';
+if (!is_dir($dist)) mkdir($dist, 0755, true);
 $out = $dist.'ocn_updater.ocmod.zip';
 $tmp = $dist.'build-'.bin2hex(random_bytes(5)).'.zip';
 $zip = new PharData($tmp);
@@ -27,9 +47,7 @@ foreach (new RecursiveIteratorIterator(new RecursiveDirectoryIterator($src, File
     $zip[$name] = $bytes;
 }
 foreach (['LICENSE','LICENSE.ru.txt'] as $name) $zip['system/library/licenses/'.$name] = file_get_contents(__DIR__.'/'.$name);
-$zip['system/library/re_index.php'] = file_get_contents($target.'/system/library/re_index.php');
-$zip['system/library/patch.php'] = $legacy;
-$zip['system/library/patch3.php'] = "<?php\nreturn ".var_export($patch,true).";\n";
+foreach ($generated as $name => $bytes) $zip[$name] = $bytes;
 unset($zip);
 if (!rename($tmp,$out)) throw new RuntimeException('Cannot write package');
 file_put_contents($out.'.sha256', hash_file('sha256',$out).'  '.basename($out)."\n");

@@ -8,6 +8,8 @@ final class Updater {
     private const RE1 = '4.1.0.4.RE1';
     private const RE2 = '4.1.0.4.RE2';
     private const RE3 = '4.1.0.4.RE3';
+    private const RE4 = '4.1.0.4.RE4';
+    private const SCSS = 'catalog/view/stylesheet/stylesheet.scss';
     private const CSS = 'catalog/view/stylesheet/stylesheet.css';
     private const INVENTORY = 'system/ocn-integrity.json';
     private string $from = self::RE1;
@@ -45,23 +47,30 @@ final class Updater {
     // The marker can already have changed when the final COMMIT was interrupted.
     private function selectStep(): void {
         $edition = defined('OCN_RE_VERSION') ? OCN_RE_VERSION : '';
-        if (!in_array($edition, [self::RE2,self::RE3], true)) return;
+        if (!in_array($edition, [self::RE2,self::RE3,self::RE4], true)) return;
         $pending = $this->sql("SELECT id FROM $this->table WHERE phase IN ('applying','undoing')")->rows;
         if (count($pending) > 1) throw new \RuntimeException('Ambiguous recovery');
         $pendingId = (int)($pending[0]['id'] ?? 0);
         if ($this->previous) {
-            if ($edition !== self::RE2 || $pendingId ||
-                $this->sql("SELECT id FROM $this->table WHERE id=2 AND phase<>'rolled_back'")->row) {
-                throw new \RuntimeException('Restore RE2 first');
+            $newest = match ($edition) {
+                self::RE2 => 2,
+                self::RE3 => 3,
+                default => 0,
+            };
+            if (!$newest || $pendingId ||
+                $this->sql("SELECT id FROM $this->table WHERE id=$newest AND phase<>'rolled_back'")->row) {
+                throw new \RuntimeException('Restore the newest edition first');
             }
-            return;
+            if ($edition === self::RE2) return;
         }
         if ($pendingId === 1) return;
-        $this->slot = 2;
-        $this->from = self::RE2;
-        $this->to = self::RE3;
-        $bridge = require __DIR__.'/patch3.php';
-        if ($bridge['from'] !== $this->from || $bridge['to'] !== $this->to || $bridge['admin'] !== self::ADMIN_TARGET) {
+        $re4 = $pendingId === 3 || (!$pendingId && !$this->previous && in_array($edition, [self::RE3, self::RE4], true));
+        $this->slot = $re4 ? 3 : 2;
+        $this->from = $re4 ? self::RE3 : self::RE2;
+        $this->to = $re4 ? self::RE4 : self::RE3;
+        $bridge = require __DIR__.($re4 ? '/patch4.php' : '/patch3.php');
+        if ($bridge['from'] !== $this->from || $bridge['to'] !== $this->to ||
+            (!$re4 && $bridge['admin'] !== self::ADMIN_TARGET)) {
             throw new \RuntimeException('Unknown migration');
         }
         $this->patch = $bridge['files'];
@@ -70,7 +79,7 @@ final class Updater {
         $start = $this->patch['system/startup.php'];
         unset($this->patch['system/startup.php']);
         $this->patch['system/startup.php'] = $start;
-        $row = $this->sql("SELECT snapshot,checksum FROM $this->table WHERE id=2 AND phase<>'rolled_back'")->row;
+        $row = $this->sql("SELECT snapshot,checksum FROM $this->table WHERE id=$this->slot AND phase<>'rolled_back'")->row;
         $source = [];
         if ($row) {
             if (!hash_equals($row['checksum'], hash('sha256', $row['snapshot']))) throw new \RuntimeException('Backup damaged');
@@ -78,20 +87,24 @@ final class Updater {
         }
         $css = &$this->patch[self::CSS];
         $cssHash = $row ? hash('sha256',base64_decode($source[self::CSS],true)) : $this->baselineDigest(self::CSS);
-        if ($cssHash === $css['to']) $css['from'] = $cssHash;
+        if (!$re4 && $cssHash === $css['to']) $css['from'] = $cssHash;
         // Preserve the installed package inventory. A store upgraded from RE1 has a
         // smaller inventory than a clean RE2. Never re-baseline an arbitrary manifest.
         $data = $row ? base64_decode($source[self::INVENTORY],true) :
             $this->baselineInventory();
         $hash = hash('sha256', $data);
-        $current = !$row && $edition === self::RE3;
+        $current = !$row && $edition === $this->to;
         if ($current) {
             $info = json_decode($data,true);
-            $valid = ($info['version'] ?? '') === self::RE3 && ($info['files']['system/startup.php'] ?? '') === $start['to'];
+            $valid = ($info['version'] ?? '') === $this->to && ($info['files']['system/startup.php'] ?? '') === $start['to'];
             $updated = $data;
         } else {
-            $valid = in_array($hash,$bridge['manifests'],true);
-            $updated = $valid ? $this->updatedInventory($data) : '';
+            $info = $re4 ? json_decode($data, true) : null;
+            $valid = $re4 ? ($info['format'] ?? null) === 1 && is_array($info['packages'] ?? null)
+                && is_array($info['files'] ?? null)
+                && array_filter($info['files'], static fn($name) => !str_starts_with($name,'extension/ocn_'), ARRAY_FILTER_USE_KEY) === $bridge['core']
+                : in_array($hash,$bridge['manifests'],true);
+            $updated = $valid ? $this->updatedInventory($data, $this->from, $this->to) : '';
             $valid = $valid && $updated !== '';
         }
         $this->patch[self::INVENTORY] = ['from'=>$valid ? $hash : '', 'to'=>$valid ? hash('sha256',$updated) : '',
@@ -119,16 +132,16 @@ final class Updater {
 
     // The source digest has already been checked against the approved RE2 manifests.
     // Only PHP files have inventory entries. Preserve the installed package subset.
-    private function updatedInventory(string $data): string {
+    private function updatedInventory(string $data, string $from = self::RE2, string $to = self::RE3): string {
         $info = json_decode($data, true, 16, JSON_THROW_ON_ERROR);
-        if ($info['version'] !== self::RE2) return '';
+        if ($info['version'] !== $from) return '';
         foreach ($this->patch as $name => $item) {
-            if ($name === self::CSS || $name === self::INVENTORY) continue;
+            if ($name === self::CSS || $name === self::SCSS || $name === self::INVENTORY) continue;
             if (($info['files'][$name] ?? null) !== $item['from']) return '';
             $info['files'][$name] = $item['to'];
         }
         ksort($info['files'], SORT_STRING);
-        $info['version'] = self::RE3;
+        $info['version'] = $to;
         return json_encode($info, JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE | JSON_THROW_ON_ERROR) . "\n";
     }
 
@@ -181,7 +194,7 @@ final class Updater {
             $name === 'system/library/re_scheduler.php' => [DIR_SYSTEM, 'library/re_scheduler.php'],
             $name === 'system/library/re_index.php' => [DIR_SYSTEM, 'library/re_index.php'],
             $name === 'system/library/session/re_db.php' => [DIR_SYSTEM, 'library/session/re_db.php'],
-            $name === self::CSS, in_array($name, self::CORE, true) => [DIR_OPENCART, $name],
+            $name === self::CSS, $name === self::SCSS, in_array($name, self::CORE, true) => [DIR_OPENCART, $name],
             $name === 'system/library/cart/cart.php' => [DIR_SYSTEM, 'library/cart/cart.php'],
             $name === 'system/ocn-integrity.json' => [DIR_SYSTEM, 'ocn-integrity.json'],
             $name === 'system/startup.php' => [DIR_SYSTEM, 'startup.php'],
@@ -231,6 +244,7 @@ final class Updater {
     private function records(bool $lock = false): array {
         $p = DB_PREFIX;
         $suffix = $lock ? ' FOR UPDATE' : '';
+        if ($this->slot === 3) return [];
         if ($this->slot === 2) {
             return ['admin'=>$this->sql("SELECT extension_install_id,version,status FROM {$p}extension_install WHERE code='ocn_admin'" . $suffix)->rows];
         }
@@ -260,6 +274,7 @@ final class Updater {
     }
 
     private function registrationMatches(array $db, bool $atTarget): bool {
+        if ($this->slot === 3) return true;
         if (count($db['admin']) !== 1) return false;
         if ($this->slot === 2) {
             // RE3 without an active migration journal may ship or update Admin independently.
@@ -330,7 +345,7 @@ final class Updater {
             $check($this->t('Настройки оптимизации', 'Performance settings'), $clear,
                 $clear ? 'OK' : $this->t('Ключи настроек уже используются.', 'Setting keys are already in use.'));
         }
-        $check($this->t('Регистрация и события','Registration and events'), $safe, $safe ? 'OCN Admin ' . $db['admin'][0]['version'] : $this->t('Конфликт версии, регистрации или событий','Version, registration or event conflict'));
+        $check($this->t('Регистрация и события','Registration and events'), $safe, $safe ? (isset($db['admin'][0]['version']) ? 'OCN Admin ' . $db['admin'][0]['version'] : 'OK') : $this->t('Конфликт версии, регистрации или событий','Version, registration or event conflict'));
         $maintenance = $this->sql("SELECT value FROM {$p}setting WHERE store_id=0 AND code='config' AND `key`='config_maintenance'")->rows;
         $check($this->t('Режим обслуживания','Maintenance mode'), count($maintenance) === 1 && in_array($maintenance[0]['value'],['0','1'],true),
             $this->t('Включается на время записи. После операции восстановится прежний режим.', 'Enabled during writes. The previous mode is restored afterwards.'));
@@ -374,9 +389,9 @@ final class Updater {
         $ok = !in_array(false, array_column($checks,'ok'), true);
         $state = $recovery ? 'recovery' : (!$ok ? 'blocked' : ($undo ? 'applied' : ($atTarget ? 'current' : ($phase ?: 'ready'))));
         return compact('current','target','state','checks','files','components') + [
-            'from'=>$this->from, 'previous'=>self::RE1,
-            'can_previous'=>$this->slot === 2 && $edition === self::RE2 && !$undo && !$recovery
-                && (bool)$this->sql("SELECT id FROM $this->table WHERE id=1 AND phase='applied'")->row,
+            'from'=>$this->from, 'previous'=>$this->slot === 3 ? self::RE2 : self::RE1,
+            'can_previous'=>$this->slot > 1 && $edition === $this->from && !$undo && !$recovery
+                && (bool)$this->sql("SELECT id FROM $this->table WHERE id=" . ($this->slot - 1) . " AND phase='applied'")->row,
             'backup'=>$j['created'] ?? '', 'can_apply'=>$ok && !$undo && !$recovery && !$atTarget,
             'can_rollback'=>$ok && ($undo || $recovery)
         ];
@@ -550,7 +565,7 @@ final class Updater {
             $abort = ignore_user_abort(true);
             // Match ReScheduler::locked, including manually run jobs. Never wait for
             // a worker which could itself be waiting for the Updater lock.
-            if ($this->slot === 2) {
+            if ($this->slot > 1) {
                 foreach ($this->sql("SELECT cron_id FROM " . DB_PREFIX . "cron ORDER BY cron_id")->rows as $row) {
                     $key = 're.cron.' . substr(hash('sha256',DB_DATABASE.'/'.DB_PREFIX.'/'.(int)$row['cron_id']),0,48);
                     if ((int)$this->sql("SELECT GET_LOCK('$key',0) AS acquired")->row['acquired'] !== 1) {
