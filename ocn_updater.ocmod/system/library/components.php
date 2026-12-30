@@ -9,10 +9,12 @@ require_once __DIR__ . '/tree.php';
 require_once __DIR__ . '/ocmod.php';
 require_once __DIR__ . '/schema.php';
 require_once __DIR__ . '/activity.php';
+require_once __DIR__ . '/backup_install.php';
 
 use RuntimeException as Failure;
 
 final class Components {
+    use BackupInstall;
     private Github $github;
     private string $p = DB_PREFIX;
 

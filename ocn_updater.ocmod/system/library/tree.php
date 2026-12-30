@@ -104,7 +104,7 @@ final class Tree {
     public static function apply(array $j, Package $old, Package $new, bool $back): void {
         $code = $j['code'];
         [$src, $dst] = $back ? [$new, $old] : [$old, $new];
-        $id = $code === 'ocn_updater' ? $j['write_id'] : '';
+        $id = in_array($code, ['ocn_updater','ocn_backup'], true) ? $j['write_id'] : '';
         // Resuming a theme update must also reconcile interrupted package writes,
         // otherwise an unfinished .tmp file would block cache recovery.
         if (isset($j['ocmod'])) {
