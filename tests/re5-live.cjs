@@ -33,9 +33,13 @@ for (const path of paths) {
 }
 const originalManifest = fileHash(manifest)
 
-sql("SET SESSION sql_mode=''; INSERT INTO oc_language SET name='English',code='en-gb',locale='en-gb,en',extension='opencart',status=1 " +
-  "ON DUPLICATE KEY UPDATE status=1; UPDATE oc_setting SET value='RE5 QA Owner' WHERE store_id=0 AND oc_setting.key='config_owner'; " +
-  "UPDATE oc_product_description SET name='RE5 QA translation' WHERE product_id=40")
+sql("SET SESSION sql_mode=''; INSERT INTO oc_language (name,code,locale,extension,status) " +
+  "SELECT 'English','en-gb','en-gb,en','opencart',1 WHERE NOT EXISTS (SELECT 1 FROM oc_language WHERE code='en-gb'); " +
+  "UPDATE oc_language SET status=1 WHERE code='en-gb'; SET @en=(SELECT language_id FROM oc_language WHERE code='en-gb'); " +
+  "INSERT INTO oc_product_description (product_id,language_id,name,description,tag,meta_title,meta_description,meta_keyword) " +
+  "VALUES (40,@en,'RE5 QA English name','English description','','English meta title','','') ON DUPLICATE KEY UPDATE name=VALUES(name); " +
+  "UPDATE oc_product_description SET name='RE5 QA Russian translation' WHERE product_id=40 AND language_id<>@en; " +
+  "UPDATE oc_setting SET value='RE5 QA Owner' WHERE store_id=0 AND oc_setting.key='config_owner'")
 function seedOrder(label) {
   assert(['before', 'after'].includes(label))
   sql("SET SESSION sql_mode=''; START TRANSACTION;" +
@@ -112,6 +116,15 @@ async function run() {
     await center()
     assert.equal((await diagnostics()).preflight.modules, true)
     assert.equal(await form('apply').count(), 1)
+    const changed = 'system/engine/event.php'
+    shell(['sh', '-ec', 'cp "$1" /tmp/re5-event-qa.php; printf "\n" >> "$1"', 'sh', changed])
+    try {
+      await center()
+      assert.equal(await form('apply').count(), 0)
+      assert.equal((await diagnostics()).preflight.files.changed_or_unreadable, 1)
+    } finally {
+      shell(['sh', '-ec', 'mv /tmp/re5-event-qa.php "$1"', 'sh', changed])
+    }
     try {
       shell(['sh', '-ec', 'cat > "$1"', 'sh', tmpXml],
         '<modification><name>RE5 QA</name><file path="system/engine/*.php"><operation/></file></modification>')
