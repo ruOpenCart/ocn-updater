@@ -408,7 +408,7 @@ final class Components {
 
     private function guardStock(array $j, bool $cancel = false): void {
         if ($j['code'] !== 'ocn_quick_order' || (!$j['undo'] && !$cancel)
-            || version_compare($j['old']['version'], '1.23.0', '>=')) return;
+            || version_compare($j['old']['version'], '1.23.1', '>=')) return;
 
         // One package serves every store. Even expired holds require stock reconciliation.
         $table = $this->p . 'ocn_quick_order_hold';

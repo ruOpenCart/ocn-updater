@@ -7,6 +7,32 @@ const VERSION = '4.1.0.4';
 require dirname(__DIR__) . '/ocn_updater.ocmod/system/library/components.php';
 
 $service = new OcnUpdater\Components(new stdClass());
+$stockDb = new class {
+    public bool $held = true;
+    public function query(string $sql): object {
+        if (str_contains($sql, "table_name='test_ocn_quick_order_hold'")) return (object)['row'=>[1]];
+        if ($sql !== 'SELECT 1 FROM `test_ocn_quick_order_hold` LIMIT 1 FOR UPDATE') throw new LogicException($sql);
+        return (object)['row'=>$this->held ? [1] : []];
+    }
+};
+$stock = new OcnUpdater\Components($stockDb);
+$guard = new ReflectionMethod($stock, 'guardStock');
+foreach (['1.22.0','1.23.0','1.23.1-beta.1','1.23.1','1.24.0'] as $version) {
+    foreach ([[true,false,true],[false,true,true],[false,false,true],[true,false,false]] as [$undo,$cancel,$held]) {
+        $stockDb->held = $held;
+        $blocked = false;
+        try {
+            $guard->invoke($stock, ['code'=>'ocn_quick_order','undo'=>$undo,'old'=>['version'=>$version]], $cancel);
+        } catch (RuntimeException $e) {
+            if ($e->getMessage() !== 'stock') throw $e;
+            $blocked = true;
+        }
+        if ($blocked !== ($held && ($undo || $cancel) && in_array($version,['1.22.0','1.23.0','1.23.1-beta.1'],true))) {
+            throw new LogicException('Unexpected Quick Order rollback decision for '.$version);
+        }
+    }
+}
+echo "Quick Order stock guard OK\n";
 $state = new ReflectionMethod($service, 'state');
 foreach ([
     ['ocn_benefits','1.0.0-beta.1','1.0.0','available'],
