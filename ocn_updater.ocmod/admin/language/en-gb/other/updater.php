@@ -114,6 +114,7 @@ $_['button_preview'] = 'Preview';
 $_['text_schema'] = 'Database schema';
 $_['text_restore_data'] = 'The center blocks rollback if it would discard data in new columns or tables.';
 $_['success_preview'] = 'Package checked. Review the plan in the component row before updating.';
+$_['package_error_stock'] = 'Rollback blocked. Disable Quick Order reservations in every store, check stock and verify that no holds remain. Do not delete records manually.';
 $_['package_error_schema'] = 'This upgrade path or database schema change is unsupported. Check the release requirements.';
 $_['package_error_data'] = 'Rollback blocked. New columns or tables contain data. Back up the data and arrange a transfer before rolling back.';
 $_['text_checking'] = 'Checking';

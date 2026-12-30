@@ -406,11 +406,24 @@ final class Components {
         if ($this->registry($code) != $j[$back ? 'old' : 'new']) throw new Failure('failed');
     }
 
+    private function guardStock(array $j, bool $cancel = false): void {
+        if ($j['code'] !== 'ocn_quick_order' || (!$j['undo'] && !$cancel)
+            || version_compare($j['old']['version'], '1.23.0', '>=')) return;
+
+        // One package serves every store. Even expired holds require stock reconciliation.
+        $table = $this->p . 'ocn_quick_order_hold';
+        if ($this->query("SELECT 1 FROM information_schema.tables WHERE table_schema=DATABASE() AND table_name='$table'")->row
+            && $this->query("SELECT 1 FROM `$table` LIMIT 1 FOR UPDATE")->row) {
+            throw new Failure('stock');
+        }
+    }
+
     private function finish(array $j, Package $old, Package $new, bool $cancel, bool $resume = false): void {
         $code = $j['code'];
         (new Schema($this->db))->apply($j['schema'] ?? [], $j['undo'] || $cancel, $resume || $cancel);
         $this->query('START TRANSACTION');
         try {
+            $this->guardStock($j, $cancel);
             // A shutdown callback on the same DB connection can implicitly commit
             // registry writes (e.g. OPTIMIZE TABLE) before the pending slot is retired.
             // Verify the complete opposite tree of DB paths and XML in that case.
@@ -572,6 +585,7 @@ final class Components {
             (new Schema($this->db))->verify($j['schema'] ?? [], $undo);
             $this->query('START TRANSACTION');
             try {
+                $this->guardStock($j);
                 $this->sync($j, $old, $new, false);
                 if (!$undo && $this->query("SELECT 1 FROM {$this->p}ocn_snapshots WHERE code='{$j['code']}' AND slot='last' FOR UPDATE")->row) {
                     $prior = $this->snapshot($j['code'], 'last');
