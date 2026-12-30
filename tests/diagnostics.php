@@ -14,10 +14,16 @@ $db = new class {
         ]];
     }
 };
-$report = (new OcnUpdater\Activity($db))->diagnostics(['updater'=>'1.0.1','re'=>'4.1.0.4.RE2','domain'=>'private']);
+$report = (new OcnUpdater\Activity($db))->diagnostics(
+    ['updater'=>'1.3.0','re'=>'4.1.0.4.RE5','domain'=>'private'],
+    ['database'=>true, 'modules'=>'private', 'ocmod'=>false, 'files'=>['checked'=>10, 'not_writable'=>'private']]
+);
 if (count($report['history']) !== 2 || count($report['errors']) !== 1 ||
     $report['errors'][0]['error'] !== 'conflict' || $report['history'][0]['component'] !== 'ocn_privacy' ||
-    $report['versions']['re'] !== '4.1.0.4.RE2' || str_contains(json_encode($report, JSON_THROW_ON_ERROR), 'private')) {
+    $report['versions']['re'] !== '4.1.0.4.RE5' || $report['preflight']['ocmod'] !== false ||
+    $report['preflight']['modules'] !== null || $report['preflight']['files']['checked'] !== 10 ||
+    $report['preflight']['files']['not_writable'] !== null || $report['requirements']['php_8_1'] !== true ||
+    str_contains(json_encode($report, JSON_THROW_ON_ERROR), 'private')) {
     throw new RuntimeException('Invalid support report');
 }
 echo "Diagnostic fields, redaction and limits OK\n";

@@ -50,7 +50,7 @@ final class Activity {
     }
 
     /** Revalidate even historical rows. Never copy arbitrary database fields into support files. */
-    public function diagnostics(array $versions): array {
+    public function diagnostics(array $versions, array $preflight = []): array {
         $version = static fn(string $v): string => preg_match('/^\d{1,4}(?:\.\d{1,5}){0,3}(?:\.RE\d+|-(?:alpha|beta|rc)\.\d+)?$/iD', $v) ? $v : '';
         $clean = static fn(array $row): array => [
             'utc' => preg_match('/^\d{4}-\d\d-\d\d \d\d:\d\d:\d\d$/D', $row['created']) ? $row['created'] : '',
@@ -60,9 +60,20 @@ final class Activity {
             'after' => $version($row['after']),
             'error' => $row['error'] === '' || in_array($row['error'], self::ERRORS, true) ? $row['error'] : 'failed'
         ];
+        $checks = [];
+        foreach (['database', 'modules', 'ocmod'] as $name) {
+            $value = $preflight[$name] ?? null;
+            $checks[$name] = is_bool($value) ? $value : null;
+        }
+        foreach (['checked', 'changed_or_unreadable', 'not_writable'] as $name) {
+            $value = $preflight['files'][$name] ?? null;
+            $checks['files'][$name] = is_int($value) && $value >= 0 ? $value : null;
+        }
         return [
-            'format' => 1, 'generated_utc' => gmdate('c'),
+            'format' => 2, 'generated_utc' => gmdate('c'),
             'versions' => array_map($version, array_intersect_key($versions, array_flip(['opencart','re','php','updater','kit']))),
+            'requirements' => Requirements::runtime(),
+            'preflight' => $checks,
             'history' => array_map($clean, $this->history()),
             'errors' => array_map($clean, $this->history(true))
         ];

@@ -5,7 +5,17 @@ if (PHP_SAPI !== 'cli') exit;
 require_once __DIR__ . '/ocn_updater.ocmod/system/library/updater.php';
 require_once __DIR__ . '/re3.php';
 $re4 = ($argv[1] ?? '') === '--re4';
-if ($re4) {
+$re5 = ($argv[1] ?? '') === '--re5';
+if ($re5) {
+    require_once __DIR__ . '/re5.php';
+    $base = $argv[2] ?? __DIR__.'/../re/dist/opencart-4.1.0.4.RE4.zip';
+    $source = $argv[3] ?? __DIR__.'/../re/build/updater-base/upload';
+    $target = str_starts_with($source, '--commit=') ? $source : realpath($source);
+    if (!$target) throw new RuntimeException('Expected reviewed RE5 upload directory');
+    $patch = Re5Bridge::generate($base, $target);
+    $generated = Re5Bridge::previousFiles($base);
+    $generated['system/library/patch5.php'] = "<?php\nreturn " . var_export($patch, true) . ";\n";
+} elseif ($re4) {
     require_once __DIR__ . '/re4.php';
     $base = $argv[2] ?? __DIR__.'/../re/dist/opencart-4.1.0.4.RE3.zip';
     $target = realpath($argv[3] ?? __DIR__.'/../re/build/updater-base/upload');
@@ -30,7 +40,7 @@ return ".var_export($patch,true).";
 }
 $src = __DIR__.'/ocn_updater.ocmod/';
 $dist = __DIR__.'/dist/';
-if ($re4) $dist .= json_decode(file_get_contents($src.'install.json'), true, 16, JSON_THROW_ON_ERROR)['version'].'/';
+if ($re4 || $re5) $dist .= json_decode(file_get_contents($src.'install.json'), true, 16, JSON_THROW_ON_ERROR)['version'].'/';
 if (!is_dir($dist)) mkdir($dist, 0755, true);
 $out = $dist.'ocn_updater.ocmod.zip';
 $tmp = $dist.'build-'.bin2hex(random_bytes(5)).'.zip';

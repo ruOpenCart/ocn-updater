@@ -3,6 +3,8 @@ declare(strict_types=1);
 
 namespace OcnUpdater;
 
+require_once __DIR__ . '/requirements.php';
+
 /** Verified OCN extension contents. Never extract the archive directly into the store. */
 final class Package {
     public array $files = [];
@@ -21,7 +23,8 @@ final class Package {
         'privacy' => 'other/privacy', 'promotions' => 'module/promotions', 'quick_order' => 'module/quick_order',
         'restock' => 'module/restock', 'search' => 'other/search', 'security' => 'other/security',
         'seo' => 'other/seo', 'slider' => 'module/slider', 'theme_ai_simple' => 'theme/ai_simple',
-        'updater' => 'other/updater', 'wall' => 'module/wall', 'yml' => 'feed/yml'
+        'updater' => 'other/updater', 'wall' => 'module/wall', 'yml' => 'feed/yml',
+        'translate' => 'other/translate', 'activity' => 'other/activity', 'trash' => 'other/trash'
     ];
     private const THEME = 'ocn_theme_ai_simple';
     private const XML = 'ocmod/ocn_theme_ai_simple.ocmod.xml';
@@ -68,7 +71,7 @@ final class Package {
     }
 
     /** Both sides must understand the same pending snapshot and the same recovery entry points. */
-    public static function selfTransition(self $old, self $new, bool $ownsBridge, bool $ownsRe3 = false, bool $ownsRe4 = false): void {
+    public static function selfTransition(self $old, self $new, bool $ownsBridge, bool $ownsRe3 = false, bool $ownsRe4 = false, bool $ownsRe5 = false): void {
         foreach ([$old,$new] as $pkg) {
             if (($pkg->meta['code'] ?? '') !== 'ocn_updater' || ($pkg->meta['ocn_self_update'] ?? null) !== 1
                 || ($pkg->meta['ocn_schema'] ?? null) !== ['format'=>1, 'from'=>[], 'tables'=>[]]) {
@@ -87,7 +90,7 @@ final class Package {
         if ($ownsBridge && $old->files['system/library/patch.php'] !== $new->files['system/library/patch.php']) {
             throw new \RuntimeException('conflict');
         }
-        foreach ([3=>$ownsRe3, 4=>$ownsRe4] as $edition=>$owns) {
+        foreach ([3=>$ownsRe3, 4=>$ownsRe4, 5=>$ownsRe5] as $edition=>$owns) {
             $path = "system/library/patch$edition.php";
             if ($owns && (empty($old->files[$path]) || ($new->files[$path] ?? null) !== $old->files[$path])) {
                 throw new \RuntimeException('conflict');
@@ -160,22 +163,10 @@ final class Package {
             is_string($meta['name'] ?? null) && trim($meta['name']) !== '');
         $this->meta = $meta;
         $core = defined('VERSION') ? VERSION : '4.1.0.4';
-        if ($code === 'ocn_language_russian') {
-            // RE10/RE11 identify the supported OpenCart version in the language version itself.
-            if (!preg_match('/^' . preg_quote($core, '/') . '\.RE[1-9][0-9]*$/D', $version)) {
-                throw new \RuntimeException('incompatible');
-            }
-            if (!array_key_exists('compatibility', $meta)) return;
-        } else {
+        if ($code !== 'ocn_language_russian') {
             self::verify((bool)preg_match('/^(?:0|[1-9]\d*)(?:\.(?:0|[1-9]\d*)){2}(?:-(?:alpha|beta|rc)\.[1-9]\d*)?$/D', $version));
         }
-        $compat = $meta['compatibility'] ?? null;
-        if (!is_array($compat) || !is_string($compat['opencart_min'] ?? null) ||
-            !preg_match('/^\d+(?:\.\d+){3}$/D', $compat['opencart_min']) ||
-            !is_string($compat['php_min'] ?? null) || !preg_match('/^\d+\.\d+(?:\.\d+)?$/D', $compat['php_min']) ||
-            !is_array($compat['opencart_tested'] ?? null) || !array_is_list($compat['opencart_tested']) ||
-            !in_array($core, $compat['opencart_tested'], true) ||
-            version_compare($core, $compat['opencart_min'], '<') || version_compare(PHP_VERSION, $compat['php_min'], '<')) {
+        if (!Requirements::package($meta, $code, $version, $core)) {
             throw new \RuntimeException('incompatible');
         }
     }

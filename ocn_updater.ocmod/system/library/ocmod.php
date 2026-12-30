@@ -45,16 +45,48 @@ final class Ocmod {
     }
 
     private static function other(string $source): void {
+        if (self::targets($source, [self::FILE])) throw new Failure('conflict');
+    }
+
+    private static function targets(string $source, array $affected, int $flags = 0): array {
         if ($source === '' || str_contains($source, "\0") || preg_match('/<!DOCTYPE|<!ENTITY/i', $source)) throw new Failure('conflict');
         $xml = @simplexml_load_string($source, \SimpleXMLElement::class, LIBXML_NONET | LIBXML_NOCDATA);
         if (!$xml || $xml->getName() !== 'modification' || $xml->getDocNamespaces(true)) throw new Failure('conflict');
+        $matches = [];
         foreach ($xml->xpath('//file') as $file) {
             foreach (explode('|', str_replace('\\', '/', (string)$file['path'])) as $path) {
-                if (!str_starts_with(strtolower($path), 'system/')) continue;
-                if (str_contains($path, '..') || str_contains($path, '{') || !function_exists('fnmatch') ||
-                    fnmatch(strtolower($path), self::FILE)) throw new Failure('conflict');
+                $path = strtolower($path);
+                $root = strstr($path, '/', true);
+                if ($root === false) continue;
+                foreach ($affected as $name) {
+                    if (!str_starts_with($name, "$root/")) continue;
+                    if (str_contains($path, '..') || str_contains($path, '{') || !function_exists('fnmatch')) {
+                        throw new Failure('conflict');
+                    }
+                    if (fnmatch($path, $name, $flags)) $matches[$name] = true;
+                }
             }
         }
+        return array_keys($matches);
+    }
+
+    // Check active definitions even before a modification cache is generated.
+    public static function conflicts(object $db, array $affected, bool $lock = false): array {
+        $prefix = DB_PREFIX;
+        $sources = array_column($db->query("SELECT xml FROM {$prefix}modification WHERE status=1" .
+            ($lock ? ' FOR UPDATE' : ''))->rows, 'xml');
+        $local = glob(DIR_SYSTEM . '*.ocmod.xml');
+        if ($local === false) throw new Failure('conflict');
+        foreach ($local as $path) {
+            $bytes = !is_link($path) && is_readable($path) ? file_get_contents($path) : false;
+            if ($bytes === false) throw new Failure('conflict');
+            $sources[] = $bytes;
+        }
+        $matches = [];
+        foreach ($sources as $source) {
+            $matches = [...$matches, ...self::targets($source, $affected, FNM_PATHNAME)];
+        }
+        return array_values(array_unique($matches));
     }
 
     private static function build(Package $old, Package $new): array {

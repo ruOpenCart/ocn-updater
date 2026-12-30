@@ -52,10 +52,11 @@ function curl_exec(object $ch): bool {
 
 $github = new Github();
 $codes = $github->codes();
-check(count(array_unique($codes)) === 37 && count($codes) === 37, 'Expected 37 components');
-check(count(array_unique($github->sources())) === 38 && count($github->sources()) === 38, 'Expected 38 sources including Backup');
+check(count(array_unique($codes)) === 40 && count($codes) === 40, 'Expected 40 components');
+check(count(array_unique($github->sources())) === 41 && count($github->sources()) === 41, 'Expected 41 sources including Backup');
 check(!array_diff(['ocn_bundles','ocn_gifts','ocn_price_drop','ocn_recent','ocn_related',
     'ocn_callback','ocn_contacts','ocn_stories','ocn_timer'], $codes), 'Missing storefront component');
+check(!array_diff(['ocn_translate','ocn_activity','ocn_trash'], $codes), 'Missing RE5 component');
 $manifest = dirname(__DIR__, 2) . '/re/release.json';
 if (is_file($manifest)) {
     $expected = array_column(json_decode(file_get_contents($manifest), true, 64, JSON_THROW_ON_ERROR)['packages'], 'code');

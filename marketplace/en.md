@@ -6,9 +6,9 @@ Check stable OCN releases and preview an update before installing it.
 
 ## Description
 
-Review installed versions of supported OCN components, choose a release and inspect the proposed changes in one admin screen. Use the components section on standard OpenCart. Russian Edition stores have a separate upgrade path from RE1 to RE2.
+Review installed versions of supported OCN components, choose a release and inspect the proposed changes in one admin screen. Use the components section on standard OpenCart. Russian Edition stores can apply one core upgrade at a time through RE5 and restore the previous core files.
 
-Open the preview and resolve conflicts before confirming. An active OCMOD modification affecting a target file can block the edition upgrade. Download a JSON report with software versions, the last 50 operations and the last 50 errors for troubleshooting.
+Open the preview and resolve conflicts before confirming. For RE5, Updater checks installed OCN package requirements, compares source file checksums and inspects active OCMOD definitions as well as cached modified files. The JSON report includes software versions, requirements, a preflight summary, the last 50 operations and the last 50 errors.
 
 **Requirements** — OpenCart 4.1.0.4 (minimum and tested version), PHP 8.1 or later.
 

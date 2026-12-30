@@ -90,7 +90,7 @@ final class Components {
             });
         }
         if ($this->pending() || $this->query("SELECT id FROM {$this->p}ocn_updater
-            WHERE id IN (1,2,3) AND phase IN ('applying','undoing','applied')")->rows) throw new Failure('conflict');
+            WHERE id IN (1,2,3,4) AND phase IN ('applying','undoing','applied')")->rows) throw new Failure('conflict');
     }
 
     public function listing(): array {
@@ -443,7 +443,7 @@ final class Components {
             $row = array_column($this->listing(), null, 'code')[$code] ?? [];
             $action = $preview ? 'can_preview' : ($undo ? 'can_restore' : 'can_update');
             if (empty($row[$action]) || !hash_equals($row['revision'], $revision)) throw new Failure('changed');
-            $bridges = array_column($this->query("SELECT id,phase FROM {$this->p}ocn_updater WHERE id IN (1,2,3)
+            $bridges = array_column($this->query("SELECT id,phase FROM {$this->p}ocn_updater WHERE id IN (1,2,3,4)
                 AND phase IN ('applying','undoing','applied')")->rows, 'phase', 'id');
             if (array_intersect($bridges, ['applying','undoing'])) throw new Failure('busy');
             // The first bridge owns Admin files. The second only records its version.
@@ -456,11 +456,11 @@ final class Components {
             $j = $pending ? $this->snapshot($code, 'pending') : $this->prepare($code, $undo, $temp, $revision, $next);
             [$old,$new] = $this->unpack($j, $temp);
             if (($bridges[1] ?? $bridges[2] ?? false) && $code === 'ocn_admin' && (
-                !defined('OCN_RE_VERSION') || !in_array(OCN_RE_VERSION, ['4.1.0.4.RE3', '4.1.0.4.RE4'], true) ||
+                !defined('OCN_RE_VERSION') || !in_array(OCN_RE_VERSION, ['4.1.0.4.RE3', '4.1.0.4.RE4', '4.1.0.4.RE5'], true) ||
                 $old->meta['version'] !== '1.1.0' || $new->meta['version'] !== '1.2.0' || $next
             )) throw new Failure('conflict');
             if ($code === 'ocn_updater') {
-                Package::selfTransition($old, $new, isset($bridges[1]), isset($bridges[2]), isset($bridges[3]));
+                Package::selfTransition($old, $new, isset($bridges[1]), isset($bridges[2]), isset($bridges[3]), isset($bridges[4]));
                 if (($j['schema'] ?? []) !== [] || !preg_match('/^[a-f0-9]{32}$/D', $j['write_id'] ?? '')) throw new Failure('backup');
             }
             if (!$pending) {

@@ -213,10 +213,15 @@ class Updater extends \Opencart\System\Engine\Controller {
 			$root = DIR_EXTENSION . 'ocn_updater/';
 			$meta = json_decode((string)@file_get_contents($root . 'install.json'), true);
 			$kit = json_decode((string)@file_get_contents($root . 'system/library/kit/kit.json'), true);
+			try {
+				$checks = $this->service()->inspect()['diagnostics'];
+			} catch (\Throwable) {
+				$checks = [];
+			}
 			$report = $this->activity()->diagnostics([
 				'opencart' => VERSION, 're' => defined('OCN_RE_VERSION') ? OCN_RE_VERSION : '',
 				'php' => PHP_VERSION, 'updater' => $meta['version'] ?? '', 'kit' => $kit['version'] ?? ''
-			]);
+			], $checks);
 			$json = json_encode($report, JSON_PRETTY_PRINT | JSON_THROW_ON_ERROR);
 		} catch (\Throwable) {
 			$this->response->addHeader('HTTP/1.1 503 Service Unavailable');
