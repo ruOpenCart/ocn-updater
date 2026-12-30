@@ -1,0 +1,7 @@
+services:
+  shop:
+    volumes:
+      - ./screens/1.6.0/ocn_backup.ocmod.zip:/opt/old.zip:ro
+      - ./screens/1.7.0/ocn_backup.ocmod.zip:/opt/new.zip:ro
+      - ../../updater/tests/backup160.php:/opt/transition.php:ro
+      - ../../updater/ocn_updater.ocmod/system/library:/opt/updater:ro

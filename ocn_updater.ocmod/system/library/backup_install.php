@@ -93,16 +93,19 @@ trait BackupInstall {
             if (!preg_match('/^\d+\.\d+\.\d+$/D', $to) || !version_compare($to, $from, '>')) throw new Failure('incompatible');
             $old = new Package($archive, 'ocn_backup', $from);
             $new = new Package($zip, 'ocn_backup', $to);
+            $legacy = $from === '1.6.0';
+            if ($legacy && ($to !== '1.7.0' || $oldSha !== '3a3f7f9e6981caa0398885730130666efe99bc1885ee17b17e58033d8f8591cd'
+                || $sha !== 'eb87ec3f3c5364c6e0562750d348fd38c5d325070e0436bd049349b6ac89e7f2')) throw new Failure('unverified');
             $schema = $new->meta['ocn_schema'] ?? [];
             if (($schema['format'] ?? null) !== 1 || ($schema['tables'] ?? null) !== []
                 || !in_array($from, $schema['from'] ?? [], true) || !Requirements::runtime()['opcache']) throw new Failure('incompatible');
             foreach ([$old,$new] as $pkg) {
                 foreach (['engine','update_bridge','runtime','snapshot'] as $file) {
+                    if ($legacy && $pkg === $old && $file === 'update_bridge') continue;
                     if (empty($pkg->files["system/library/$file.php"])) throw new Failure('incompatible');
                 }
             }
             Tree::verify('ocn_backup', $old);
-            require_once DIR_EXTENSION . 'ocn_backup/system/library/update_bridge.php';
             $receipt = bin2hex(random_bytes(24));
             $preserve = function (string $expected) use ($old,$new,$archive,$oldSha,$zip,$sha,$receipt) {
                 $this->backupTransaction(function () use ($expected,$old,$new,$archive,$oldSha,$zip,$sha,$receipt) {
@@ -120,6 +123,11 @@ trait BackupInstall {
                 });
                 return $receipt;
             };
+            if ($legacy) {
+                $this->upgradeBackup160($engine, $preserve, $point, $digest, $receipt);
+                return;
+            }
+            require_once DIR_EXTENSION . 'ocn_backup/system/library/update_bridge.php';
             $installer = new class(fn()=>$this->registry('ocn_backup')['version'], $preserve,
                 fn()=>$this->backupSwitch($receipt, false), fn($id)=>$this->backupSwitch($id, true))
                 implements \OcnBackup\IndependentInstaller {
@@ -138,6 +146,65 @@ trait BackupInstall {
         });
     }
 
+    // Backup 1.6.0 predates UpdateBridge. Keep the rollback journal through a real
+    // restore with the new code, outside the PHP process holding the old classes.
+    private function upgradeBackup160(\OcnBackup\Engine $engine, \Closure $preserve, string $point,
+        string $digest, string $receipt): void {
+        $vault = $this->backupVault();
+        $dir = getenv('OCN_RESTORE_DIR');
+        if (!function_exists('proc_open') || !is_file(__DIR__.'/backup_trial.php') || !$dir
+            || realpath($dir) !== $dir || !is_dir($dir)
+            || (fileperms($dir) & 0077) || count(scandir($dir)) !== 2
+            || !getenv('OCN_RESTORE_DATABASE') || !getenv('OCN_RESTORE_USER') || !getenv('OCN_RESTORE_PASSWORD')
+            || !strcasecmp(DB_DATABASE, getenv('OCN_RESTORE_DATABASE')) || !is_file(DIR_APPLICATION . 'config.php')
+            || !preg_match('/^[a-f0-9]{32}$/D', $point) || !preg_match('/^[a-f0-9]{64}$/D', $digest)) {
+            throw new Failure('trial');
+        }
+        $schedule = static function () use ($vault): string {
+            $path = "$vault/.schedule.json";
+            if (is_link($path) || (file_exists($path) && !is_file($path))) throw new Failure('schedule');
+            return is_file($path) ? hash_file('sha256', $path) : '';
+        };
+        $saved = false;
+        $initial = '';
+        try {
+            $engine->whileIdle(function () use ($engine,$point,$digest,$vault,$preserve,$receipt,$schedule,&$saved,&$initial) {
+                $path = "$vault/.last-restore.json";
+                if (is_link($path) || !is_file($path) || filesize($path) > 65536) throw new Failure('trial');
+                $trial = json_decode(file_get_contents($path), true, 8, JSON_THROW_ON_ERROR);
+                if (($trial['state'] ?? '') !== 'passed' || ($trial['id'] ?? '') !== $point
+                    || ($trial['sha256'] ?? '') !== $digest || !is_int($trial['at'] ?? null)
+                    || $trial['at'] > time() || $trial['at'] < time()-86400) throw new Failure('trial');
+                $engine->assertSafetyCopy($point,$digest);
+                $manifest = "$vault/$point/manifest.json";
+                if (is_link("$vault/$point") || is_link($manifest) || !is_file($manifest)
+                    || !hash_equals($digest, hash_file('sha256', $manifest))
+                    || (json_decode(file_get_contents($manifest), true, 512, JSON_THROW_ON_ERROR)['package'] ?? '') !== '1.6.0') {
+                    throw new Failure('trial');
+                }
+                $initial = $schedule();
+                $preserve('1.6.0');
+                $saved = true;
+                $this->backupSwitch($receipt, false);
+            });
+            $child = proc_open([PHP_BINARY, __DIR__.'/backup_trial.php', $point, $digest],
+                [0=>['file','/dev/null','r'], 1=>['pipe','w'], 2=>['file','/dev/null','w']], $pipes, DIR_APPLICATION);
+            if (!is_resource($child)) throw new Failure('trial');
+            $result = stream_get_contents($pipes[1]);
+            fclose($pipes[1]);
+            if (proc_close($child) !== 0 || $result !== $digest) throw new Failure('trial');
+            $engine->whileIdle(function () use ($initial,$schedule,$receipt) {
+                if ($initial !== $schedule()) throw new Failure('schedule');
+                $this->backupSwitch($receipt, false, true);
+            });
+        } catch (\Throwable $error) {
+            if ($saved && $this->pending()) {
+                $engine->whileIdle(fn()=>$this->backupSwitch($receipt, true));
+            }
+            throw $error;
+        }
+    }
+
     /** A fresh offline process needs only Updater, the DB and the maintenance gate. */
     public function recoverBackup(): void {
         $this->backupExclusive(function () {
@@ -145,7 +212,7 @@ trait BackupInstall {
             $vault = $this->backupVault();
             if (!hash_equals($j['vault'], hash('sha256', $vault))) throw new Failure('vault');
             // Match Engine::whileIdle without loading PHP from the interrupted installation.
-            $names = ['','.vault','.dispatch','.destinations','.schedule','.update-point.json','.console','.rescue'];
+            $names = ['','.vault','.dispatch','.destinations','.service','.schedule','.update-point.json','.console','.rescue'];
             foreach (['mock','live'] as $mode) {
                 foreach (['yandex','google','dropbox'] as $provider) {
                     $names[] = ".cloud-$mode-$provider";
