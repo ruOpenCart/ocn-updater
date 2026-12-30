@@ -132,34 +132,52 @@ final class Schema {
     }
 
     public function plan(string $code, string $from, array $meta): array {
-        $plan = [];
-        $rules = self::rules($code, $from, $meta);
-        if (!$rules) return [];
-        $version = $this->db->query('SELECT VERSION() AS v')->row['v'];
-        self::check(version_compare($version, stripos($version, 'MariaDB') === false ? '8.0.0' : '10.6.1', '>='));
-        foreach ($rules as $table=>$spec) {
-            $before = $this->read($table);
-            self::check(($before === null) === $spec['create']);
-            $tmp = 'ocn_preview_' . bin2hex(random_bytes(10));
-            try {
-                if (!$spec['create']) {
-                    $this->db->query('CREATE TEMPORARY TABLE ' . $tmp . ' LIKE ' . self::tick($table));
-                    self::check($this->definition($tmp) === $before);
+        return $this->planChain($code, [['from'=>$from, 'meta'=>$meta]])[0];
+    }
+
+    /** Plan each hop against the definitions left by the preceding hops. */
+    public function planChain(string $code, array $steps): array {
+        $plans = [];
+        $copies = [];
+        $supported = false;
+        try {
+            foreach ($steps as $step) {
+                $plan = [];
+                $rules = self::rules($code, $step['from'], $step['meta']);
+                if ($rules && !$supported) {
+                    $version = $this->db->query('SELECT VERSION() AS v')->row['v'];
+                    self::check(version_compare($version, stripos($version, 'MariaDB') === false ? '8.0.0' : '10.6.1', '>='));
+                    $supported = true;
                 }
-                $this->ddl($tmp, $spec, false, true);
-                $after = $this->definition($tmp);
-                if (!$spec['create']) {
-                    $this->ddl($tmp, $spec, true);
-                    self::check($before === $this->definition($tmp));
+                foreach ($rules as $table=>$spec) {
+                    $before = isset($copies[$table]) ? $this->definition($copies[$table]) : $this->read($table);
+                    self::check(($before === null) === $spec['create']);
+                    if (!isset($copies[$table])) {
+                        $tmp = $copies[$table] = 'ocn_preview_' . bin2hex(random_bytes(10));
+                        if (!$spec['create']) {
+                            $this->db->query('CREATE TEMPORARY TABLE ' . self::tick($tmp) . ' LIKE ' . self::tick($table));
+                            self::check($this->definition($tmp) === $before);
+                        }
+                    }
+                    $tmp = $copies[$table];
+                    $this->ddl($tmp, $spec, false, true);
+                    $after = $this->definition($tmp);
+                    if (!$spec['create']) {
+                        $this->ddl($tmp, $spec, true);
+                        self::check($before === $this->definition($tmp));
+                        $this->ddl($tmp, $spec, false);
+                        self::check($after === $this->definition($tmp));
+                    }
+                    $plan[$table] = ['before'=>$before, 'after'=>$after, 'spec'=>$spec];
                 }
-                $plan[$table] = ['before'=>$before, 'after'=>$after, 'spec'=>$spec];
-            } catch (\Throwable $e) {
-                throw new Failure('schema', 0, $e);
-            } finally {
-                $this->db->query("DROP TEMPORARY TABLE IF EXISTS $tmp");
+                $plans[] = $plan;
             }
+        } catch (\Throwable $e) {
+            throw new Failure('schema', 0, $e);
+        } finally {
+            foreach ($copies as $tmp) $this->db->query('DROP TEMPORARY TABLE IF EXISTS ' . self::tick($tmp));
         }
-        return $plan;
+        return $plans;
     }
 
     private function emptyChanges(string $table, array $spec): void {

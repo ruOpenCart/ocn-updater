@@ -264,8 +264,7 @@ final class Components {
         $before = base64_encode($bytes);
         $size = strlen($bytes);
         $stages = [];
-        $schema = new Schema($this->db);
-        $tables = [];
+        $steps = [];
         foreach ($path as $i=>$release) {
             $last = $i === count($path) - 1;
             if ($last) {
@@ -279,17 +278,16 @@ final class Components {
             $size += strlen($bytes);
             if ($size > 16 * 1024 * 1024 || !hash_equals($release['sha256'], hash('sha256',$bytes))) throw new Failure('unverified');
             $new = array_replace($current, array_intersect_key($pkg->meta, array_flip(['name','description','version','author','link'])));
-            $plan = $schema->plan($code, $current['version'], $pkg->meta);
-            // A later migration cannot be previewed against a table another step will change.
-            if (array_intersect_key($tables, $plan)) throw new Failure('schema');
-            $tables += $plan;
+            $steps[] = ['from'=>$current['version'], 'meta'=>$pkg->meta];
             $after = base64_encode($bytes);
             $stages[] = ['code'=>$code,'old'=>$current,'new'=>$new,'before'=>$before,'after'=>$after,
-                'sha'=>$release['sha256'],'schema'=>$plan,'undo'=>false];
+                'sha'=>$release['sha256'],'undo'=>false];
             $before = $after;
             $current = $new;
             unset($pkg);
         }
+        $plans = (new Schema($this->db))->planChain($code, $steps);
+        foreach ($plans as $i=>$plan) $stages[$i]['schema'] = $plan;
         return $stages;
     }
 
@@ -474,7 +472,7 @@ final class Components {
                 Tree::verify($code, $undo ? $new : $old);
                 $schema = new Schema($this->db);
                 if (!$undo) {
-                    $j['schema'] = $schema->plan($code, $j['old']['version'], $new->meta);
+                    $j['schema'] ??= $schema->plan($code, $j['old']['version'], $new->meta);
                     $this->sync($j, $old, $new, false);
                     $scope = [$j['schema'], $j['old'], hash('sha256', $j['before']), $j['sha'], $j['ocmod'] ?? null];
                     foreach ($next as $step) $scope[] = [$step['new']['version'], $step['sha'], $step['schema']];
