@@ -1,0 +1,20 @@
+<form id="{{ id|escape }}-form" method="post" action="{{ action|escape }}" data-updater-confirm{% if kind %} data-action="{{ kind|escape }}"{% endif %}>
+  <input type="hidden" name="revision" value="{{ revision|escape }}">
+  {% if code %}<input type="hidden" name="code" value="{{ code|escape }}">{% endif %}
+  {% if step %}<input type="hidden" name="action" value="{{ step|escape }}">{% endif %}
+  {% if operation %}<input type="hidden" name="operation" value="{{ operation|escape }}">{% endif %}
+  {% if target %}<input type="hidden" name="point_confirm" data-target="{{ target|escape }}" value="{{ point|escape }}">{% endif %}
+  {% if description %}<p>{{ description|escape }}</p>{% endif %}
+  {% if tested %}<p>{{ tested|escape }}</p>{% endif %}
+  {% if sha %}<p>SHA-256 <code class="text-break">{{ sha|escape }}</code></p>{% endif %}
+  {% if offline %}
+    <label class="form-check mb-2">
+      <input class="form-check-input" type="checkbox" name="offline" value="1" required>
+      {{ offline|escape }}
+    </label>
+  {% endif %}
+  <label class="form-check mb-2">
+    <input class="form-check-input" type="checkbox" name="confirm" value="1" required>
+    {{ acknowledge|escape }}
+  </label>
+</form>

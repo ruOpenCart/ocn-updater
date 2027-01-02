@@ -5,7 +5,38 @@ namespace OcnUpdater;
 
 /** Anonymous, read-only access to the public ruOpenCart release catalog. */
 final class Github {
+    // These standalone extensions are absent from older v1 catalogues.
+    public const VARIANTS = 'ocn_product_variants';
+    public const EDITOR = 'ocn_product_editor';
+    public const EDITOR_FROM = '1.0.0-beta.1';
+    public const EDITOR_TARGET = '1.0.0-beta.2';
+    public const EDITOR_OLD_SHA = '1795bdedafdb1a0a5f2973e6b2c4503e5d49d6cb093f3c341ed3bb2c418e1248';
+    public const EDITOR_NEW_SHA = '4a1862d42b93d229e14919564248b93b7c03be2e522db03d027f03d28c8a2101';
+
+    public static function betaTarget(string $code, string $current): string {
+        return match ($code) {
+            self::VARIANTS => self::variantsTarget($current),
+            self::EDITOR => $current === self::EDITOR_FROM ? self::EDITOR_TARGET : '',
+            default => ''
+        };
+    }
+
+    public static function variantsTarget(string $current): string {
+        return match ($current) {
+            '1.0.0-beta.6', '1.0.0-beta.7' => '1.0.0-beta.8',
+            '1.0.0-beta.8' => '1.0.0-beta.9',
+            default => ''
+        };
+    }
+
+    private static function betaPin(string $code, ?string $version): bool {
+        return ($code === self::VARIANTS && in_array($version, ['1.0.0-beta.8','1.0.0-beta.9'], true))
+            || ($code === self::EDITOR && $version === self::EDITOR_TARGET);
+    }
+
+    private const STANDALONE = ['ocn_cart_reminder', 'ocn_popup', 'ocn_price_offer'];
     private const MODULES = [
+        ...self::STANDALONE, self::VARIANTS,
         'ocn_privacy', 'ocn_seo', 'ocn_currency_cbr', 'ocn_captcha_yandex', 'ocn_metrika',
         'ocn_yml', 'ocn_cdek', 'ocn_pochta', 'ocn_security', 'ocn_exchange', 'ocn_admin',
         'ocn_wall', 'ocn_popular', 'ocn_slider', 'ocn_benefits', 'ocn_collections',
@@ -91,6 +122,10 @@ final class Github {
         $data = $this->document(self::CATALOG, 1);
         $packages = [];
         foreach ($this->sources() as $key) {
+            if (($key === self::VARIANTS || in_array($key, self::STANDALONE, true)) && !array_key_exists($key, $data['packages'])) {
+                $packages[$key] = ['error'=>'missing'];
+                continue;
+            }
             $r = $data['packages'][$key] ?? null;
             if (is_array($r) && in_array($r['error'] ?? null, ['missing', 'unverified'], true)) {
                 $packages[$key] = ['error'=>$r['error']];
@@ -184,7 +219,8 @@ final class Github {
         return $release;
     }
 
-    private function repository(string $code): string {
+    private function repository(string $code, bool $beta = false): string {
+        if ($beta && $code === self::EDITOR) return 'ocn-product-editor';
         if (isset(self::SPECIAL[$code])) {
             return self::SPECIAL[$code];
         }
@@ -194,12 +230,13 @@ final class Github {
         return str_replace('_', '-', $code);
     }
 
-    private function coordinates(string $code, string $version): array {
-        $repo = $this->repository($code);
+    private function coordinates(string $code, string $version, bool $beta = false): array {
+        $repo = $this->repository($code, $beta);
         $edition = $code === 're' || $code === 'ocn_language_russian';
         $pattern = $edition ? '/^(?:0|[1-9][0-9]*)(?:\.(?:0|[1-9][0-9]*)){3}\.RE[1-9][0-9]*$/D'
             : '/^(?:0|[1-9][0-9]*)(?:\.(?:0|[1-9][0-9]*)){2}$/D';
-        if (strlen($version) > 64 || !preg_match($pattern, $version)) {
+        if ($beta ? !self::betaPin($code, $version)
+            : (strlen($version) > 64 || !preg_match($pattern, $version))) {
             throw new \RuntimeException('missing');
         }
         $tag = $edition ? $version : 'v' . $version;
@@ -209,12 +246,22 @@ final class Github {
     }
 
     /** @return array{version:string,url:string,asset:string,sha256:string} */
+    public function variantsBeta(string $target): array {
+        return $this->explicitBeta(self::VARIANTS, $target);
+    }
+
+    public function explicitBeta(string $code, string $target): array {
+        if (!self::betaPin($code, $target)) throw new \RuntimeException('missing');
+        return $this->direct($code, $target) + ['beta'=>true];
+    }
+
     public function direct(string $code, ?string $pinned = null): array {
-        $repo = $this->repository($code);
+        $beta = self::betaPin($code, $pinned);
+        $repo = $this->repository($code, $beta);
         if ($this->limited) {
             throw new \RuntimeException('rate_limit');
         }
-        $endpoint = $pinned === null ? 'latest' : 'tags/' . $this->coordinates($code, $pinned)['tag'];
+        $endpoint = $pinned === null ? 'latest' : 'tags/' . $this->coordinates($code, $pinned, $beta)['tag'];
         $body = $this->metadata("https://api.github.com/repos/ruOpenCart/$repo/releases/" . $endpoint);
         $release = json_decode($body, true, 32);
         if (!is_array($release) || !is_string($release['tag_name'] ?? null)) {
@@ -222,8 +269,8 @@ final class Github {
         }
         $tag = $release['tag_name'];
         $version = str_starts_with($tag, 'v') ? substr($tag, 1) : $tag;
-        $source = $this->coordinates($code, $version);
-        if (($pinned !== null && $pinned !== $version) || ($release['draft'] ?? null) !== false || ($release['prerelease'] ?? null) !== false ||
+        $source = $this->coordinates($code, $version, $beta);
+        if (($pinned !== null && $pinned !== $version) || ($release['draft'] ?? null) !== false || ($release['prerelease'] ?? null) !== $beta ||
             $tag !== $source['tag'] || !is_array($release['assets'] ?? null)) {
             throw new \RuntimeException('missing');
         }
@@ -236,6 +283,9 @@ final class Github {
                 !is_string($asset['digest'] ?? null) || !preg_match('/^sha256:([a-f0-9]{64})$/D', $asset['digest'], $match)) {
                 throw new \RuntimeException('unverified');
             }
+            if ($code === self::EDITOR && !hash_equals(self::EDITOR_NEW_SHA, $match[1])) {
+                throw new \RuntimeException('unverified');
+            }
             return ['version' => $version, 'url' => $source['url'], 'asset' => $source['asset'], 'sha256' => $match[1]];
         }
         throw new \RuntimeException('missing');
@@ -243,7 +293,8 @@ final class Github {
 
     /** $release must come from latest() or its server-side cache. $path is an empty tempnam file. */
     public function download(string $code, array $release, string $path, bool $intermediate = false): void {
-        $source = $this->coordinates($code, is_string($release['version'] ?? null) ? $release['version'] : '');
+        $beta = ($release['beta'] ?? false) === true;
+        $source = $this->coordinates($code, is_string($release['version'] ?? null) ? $release['version'] : '', $beta);
         if (($release['url'] ?? null) !== $source['url'] || ($release['asset'] ?? null) !== $source['asset'] ||
             !is_string($release['sha256'] ?? null) || !preg_match('/^[a-f0-9]{64}$/D', $release['sha256'])) {
             throw new \RuntimeException('unverified');
@@ -257,7 +308,7 @@ final class Github {
             }
             try {
                 // A compromised or stale catalog must never authorize an installation.
-                $verified = $this->direct($code, $intermediate ? $release['version'] : null);
+                $verified = $this->direct($code, $intermediate || $beta ? $release['version'] : null);
                 if ($verified['version'] !== $release['version'] || !hash_equals($verified['sha256'], $release['sha256'])) {
                     throw new \RuntimeException('unverified');
                 }

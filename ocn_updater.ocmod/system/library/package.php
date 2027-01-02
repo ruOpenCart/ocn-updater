@@ -4,6 +4,7 @@ declare(strict_types=1);
 namespace OcnUpdater;
 
 require_once __DIR__ . '/requirements.php';
+require_once __DIR__ . '/github.php';
 
 /** Verified OCN extension contents. Never extract the archive directly into the store. */
 final class Package {
@@ -12,6 +13,10 @@ final class Package {
     public string $xml = '';
 
     private const ROUTES = [
+        'product_editor' => 'module/ocn_product_editor',
+        'product_variants' => 'module/ocn_product_variants',
+        'cart_reminder' => 'module/ocn_cart_reminder', 'popup' => 'module/ocn_popup',
+        'price_offer' => 'module/ocn_price_offer',
         'backup' => 'module/backup', 'admin' => 'other/admin', 'benefits' => 'module/benefits', 'captcha_yandex' => 'captcha/yandex',
         'bundles' => 'total/ocn_bundles', 'gifts' => 'total/ocn_gifts', 'price_drop' => 'other/price_drop',
         'recent' => 'module/ocn_recent', 'related' => 'module/ocn_related', 'callback' => 'module/ocn_callback',
@@ -38,6 +43,14 @@ final class Package {
         clearstatcache(true, $path);
         $size = filesize($path);
         self::verify($size > 0 && $size <= 8 * 1024 * 1024);
+        if ($code === Github::EDITOR) {
+            $expected = match ($version) {
+                Github::EDITOR_FROM => Github::EDITOR_OLD_SHA,
+                Github::EDITOR_TARGET => Github::EDITOR_NEW_SHA,
+                default => ''
+            };
+            self::verify($expected !== '' && hash_file('sha256', $path) === $expected);
+        }
         $zip = new \ZipArchive();
         self::verify(@$zip->open($path, \ZipArchive::RDONLY | \ZipArchive::CHECKCONS) === true);
         try {
@@ -136,6 +149,7 @@ final class Package {
             $xml = $code === self::THEME && $path === self::XML;
             $ext = pathinfo($path, PATHINFO_EXTENSION);
             self::verify($xml || $path === 'install.json' ||
+                (in_array($code, ['ocn_popup', Github::EDITOR], true) && in_array($path, ['LICENSE', 'LICENSE.ru.txt'], true)) ||
                 ($code === self::THEME && in_array($path, ['assets.json', 'palettes.json', 'live.php'], true)) ||
                 ($tree && count($parts) > 1 && ($path === 'system/library/licenses/LICENSE' ||
                 in_array($ext, ['php', 'twig', 'js', 'css', 'json', 'txt', 'md', 'png', 'svg', 'woff2'], true))));

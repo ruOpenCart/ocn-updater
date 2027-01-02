@@ -309,7 +309,6 @@ class Updater extends \Opencart\System\Engine\Controller {
 		$this->load->language(self::ROUTE);
 		$this->document->setTitle($this->language->get('heading_title'));
 		$query = 'user_token=' . $this->session->data['user_token'];
-		$data['core_version'] = VERSION;
 		$root = dirname(__DIR__, 3);
 		$package = json_decode((string)@file_get_contents($root . '/install.json'), true);
 		$kit = json_decode((string)@file_get_contents($root . '/system/library/kit/kit.json'), true);
@@ -411,7 +410,7 @@ class Updater extends \Opencart\System\Engine\Controller {
 			unset($row);
 			$data['components'] = $rows;
 			if ($data['modify']) {
-				foreach (['refresh', 'preview', 'update', 'restore', 'batch'] as $action) {
+				foreach (['refresh', 'variantsBeta', 'editorBeta', 'preview', 'update', 'restore', 'batch'] as $action) {
 					$data['component_actions'][$action] = $this->url->link(self::ROUTE . '.' . $action, $query);
 				}
 			}
@@ -435,11 +434,108 @@ class Updater extends \Opencart\System\Engine\Controller {
 			$data['activity_failed'] = true;
 		}
 
-		$data['ocn_notice'] = (require DIR_EXTENSION . 'ocn_updater/system/library/kit/notice.php')((string)$this->config->get('config_language_admin'));
-		$data['header'] = $this->load->controller('common/header');
+		$language = (string)$this->config->get('config_language_admin');
+		$renderNotice = require $root . '/system/library/kit/notice.php';
+		$data['ocn_notice'] = $renderNotice($language, $this->registry, self::ROUTE);
+		$data['notice_archive'] = $renderNotice($language, null, '', true);
+		$kit = 'extension/ocn_updater/kit/';
+		$data['header'] = $this->load->controller('common/header') . $this->load->view($kit . 'ui_assets');
 		$data['column_left'] = $this->load->controller('common/column_left');
 		$data['footer'] = $this->load->controller('common/footer');
-		$this->response->setOutput($this->load->view(self::ROUTE, $data));
+		$data['heading_title'] = $this->language->get('text_center');
+		$data['parents'] = [['text'=>$this->language->get('text_home'), 'href'=>$this->url->link('common/dashboard', $query, true)]];
+		$data['dialogs'] = $this->confirmationDialogs($data);
+		if (!empty($data['schedule_action'])) {
+			$data['schedule_actions'] = $this->load->view($kit . 'ui_actions', [
+				'actions'=>$this->load->view(self::ROUTE . '_submit', [
+					'form'=>'ocn-schedule', 'label'=>$this->language->get('button_save_daily')
+				])
+			]);
+		}
+		$data['panel'] = $this->load->view(self::ROUTE, $data);
+		$this->response->setOutput($this->load->view($kit . 'ui_page', $data));
+	}
+
+	public function noticePreference(): void {
+		require_once dirname(__DIR__, 3) . '/system/library/kit/notice_preference.php';
+		\Opencart\System\Library\Extension\OcnUpdater\Kit\NoticePreference::respond($this->registry, self::ROUTE);
+	}
+
+	private function confirmationDialogs(array &$data): string {
+		$dialogs = '';
+		$label = fn(string $key): string => $this->language->get($key);
+		$progress = $data['backup_progress'] ?? [];
+		$point = static fn(string $target, string $revision): string =>
+			($progress['target'] ?? '') === $target && ($progress['revision'] ?? '') === $revision
+				? ($progress['point_confirm'] ?? '') : '';
+		foreach ($data['actions'] ?? [] as $action=>$url) {
+			$apply = $action === 'apply';
+			$report = $data['report'];
+			$revision = $data['revision'];
+			$target = $report[$apply ? 'target' : ($action === 'previous' ? 'previous' : 'from')] ?? '';
+			$submit = !$apply ? 'button_rollback' : (!$data['backup_installed'] ? 'button_apply'
+				: ($point('re', $revision) !== '' ? 'button_point_apply' : 'button_point_queue'));
+			$title = $label($submit) . ' · ' . $target;
+			$data['core_confirm_labels'][$action] = $title;
+			$dialogs .= $this->confirmationDialog([
+				'id'=>'ocn-re-' . $action, 'title'=>$title, 'context_label'=>$label('tab_re'), 'label'=>$title,
+				'action'=>$url, 'revision'=>$revision, 'target'=>$apply ? 're' : '',
+				'point'=>$apply ? $point('re', $revision) : '', 'acknowledge'=>$label($apply ? 'confirm_apply' : 'confirm_rollback'),
+				'danger'=>!$apply
+			]);
+		}
+		foreach ($data['components'] ?? [] as $row) {
+			foreach (['update','restore'] as $action) {
+				if (empty($data['component_actions'][$action]) || empty($row['can_' . $action])) continue;
+				$update = $action === 'update';
+				$code = $row['code'];
+				$confirmed = $update ? $point($code, $row['revision']) : '';
+				$dialogs .= $this->confirmationDialog([
+					'id'=>'ocn-' . $action . '-' . $code, 'title'=>$label('button_' . $action),
+					'context_label'=>$row['name'] . ' · ' . $row['current'] . ' → ' . $row[$update ? 'latest' : 'previous'],
+					'action'=>$data['component_actions'][$action], 'revision'=>$row['revision'], 'kind'=>$action, 'code'=>$code,
+					'target'=>$update ? $code : '', 'point'=>$confirmed, 'acknowledge'=>$label('confirm_' . $action),
+					'description'=>$update ? '' : $label('text_restore_data'), 'danger'=>!$update,
+					'label'=>$label($update && $data['backup_installed']
+						? ($confirmed !== '' ? 'button_point_apply' : 'button_point_queue') : 'submit_' . $action)
+				]);
+			}
+		}
+		$queue = $data['queue'] ?? [];
+		if (($queue['status'] ?? '') === 'planned' && !empty($data['component_actions']['batch'])) {
+			$confirmed = $point('batch', $queue['revision']);
+			$dialogs .= $this->confirmationDialog([
+				'id'=>'ocn-batch-confirm', 'title'=>$label('button_begin'), 'context_label'=>$label('text_batch'),
+				'label'=>$label(!$data['backup_installed'] ? 'button_begin' : ($confirmed !== '' ? 'button_point_apply' : 'button_point_queue')),
+				'action'=>$data['component_actions']['batch'], 'step'=>'start', 'revision'=>$queue['revision'],
+				'target'=>'batch', 'point'=>$confirmed, 'acknowledge'=>$label('confirm_batch'), 'danger'=>false
+			]);
+		}
+		$backup = $data['backup_task'] ?? [];
+		if (!empty($backup['action'])) {
+			$operation = $backup['action'];
+			$install = $operation === 'install';
+			$title = $label('backup_btn_' . $operation);
+			$dialogs .= $this->confirmationDialog([
+				'id'=>'ocn-backup-confirm', 'title'=>$title, 'context_label'=>'OCN Backup', 'label'=>$title,
+				'action'=>$data['backup_action'], 'revision'=>$backup['revision'], 'operation'=>$operation, 'danger'=>!$install,
+				'tested'=>$install ? $label('backup_tested') . ' ' . $backup['tested'] . ' UTC' : '',
+				'sha'=>$install ? $backup['sha'] : '', 'offline'=>$label('backup_offline'), 'acknowledge'=>$label('backup_risk')
+			]);
+		}
+		return $dialogs;
+	}
+
+	private function confirmationDialog(array $form): string {
+		$form['action'] = htmlspecialchars_decode($form['action'], ENT_QUOTES);
+		return $this->load->view('extension/ocn_updater/kit/ui_dialog', [
+			'id'=>$form['id'], 'title'=>$form['title'], 'context_label'=>$form['context_label'],
+			'close_label'=>$this->language->get('button_dialog_close'), 'cancel_label'=>$this->language->get('button_dialog_cancel'),
+			'body'=>$this->load->view(self::ROUTE . '_confirm', $form),
+			'actions'=>$this->load->view(self::ROUTE . '_submit', [
+				'form'=>$form['id'] . '-form', 'label'=>$form['label'], 'danger'=>$form['danger'], 'confirmation'=>true
+			])
+		]);
 	}
 
 	public function schedule(): void {
@@ -528,11 +624,19 @@ class Updater extends \Opencart\System\Engine\Controller {
 		}
 
 		$this->session->data['ocn_updater_notice'] = $notice;
-		$this->response->redirect($this->url->link(self::ROUTE, 'user_token=' . $this->session->data['user_token']), 303);
+		$this->response->redirect($this->url->link(self::ROUTE, 'user_token=' . $this->session->data['user_token']) . '#ocn-re', 303);
 	}
 
 	public function refresh(): void {
 		$this->componentAction('refresh');
+	}
+
+	public function variantsBeta(): void {
+		$this->componentAction('refresh', 'ocn_product_variants');
+	}
+
+	public function editorBeta(): void {
+		$this->componentAction('refresh', 'ocn_product_editor');
 	}
 
 	public function preview(): void {
@@ -596,8 +700,13 @@ class Updater extends \Opencart\System\Engine\Controller {
 		$this->response->redirect($this->url->link(self::ROUTE, 'user_token=' . $session['user_token']) . $anchor, 303);
 	}
 
-	private function componentAction(string $action): void {
+	private function componentAction(string $action, string $betaCode = ''): void {
 		if (!$this->canPost()) {
+			if ($betaCode || $action === 'restore') {
+				// OpenCart sends queued headers only when the response has a body.
+				$this->response->addHeader('Content-Type: text/plain; charset=UTF-8');
+				$this->response->setOutput('Request rejected.');
+			}
 			return;
 		}
 
@@ -617,7 +726,11 @@ class Updater extends \Opencart\System\Engine\Controller {
 			}
 
 			if ($action === 'refresh') {
-				$service->refresh($code);
+				if ($betaCode && ($code !== $betaCode || ($this->request->post['confirm'] ?? null) !== '1')) throw new \RuntimeException('changed');
+				$service->refresh($code, false, $betaCode ? [
+					'target'=>$this->request->post['target'] ?? null,
+					'revision'=>$this->request->post['revision'] ?? null
+				] : null);
 				$notice = 'success_refresh';
 			} elseif ($action !== 'preview' && ($this->request->post['confirm'] ?? null) !== '1') {
 				$notice = 'error_confirm';
@@ -654,7 +767,12 @@ class Updater extends \Opencart\System\Engine\Controller {
 		}
 
 		$this->session->data['ocn_updater_package_notice'] = $notice;
-		$this->response->redirect($this->url->link(self::ROUTE, 'user_token=' . $this->session->data['user_token']) . (!empty($this->session->data['ocn_updater_pending']) ? '#ocn-backup-progress' : '#ocn-components'), 303);
+		$anchor = match (true) {
+			$action === 'refresh' && $betaCode === '' && ($this->request->post['view'] ?? '') === 'version' => '#ocn-version',
+			!empty($this->session->data['ocn_updater_pending']) => '#ocn-backup-progress',
+			default => '#ocn-components'
+		};
+		$this->response->redirect($this->url->link(self::ROUTE, 'user_token=' . $this->session->data['user_token']) . $anchor, 303);
 	}
 
 	private function lifecycle(string $operation): bool {

@@ -7,15 +7,15 @@
     document.addEventListener('change', update)
     update()
   }
-  const form = document.getElementById('ocn-component-refresh')
-  if (!form || !window.fetch) return
-  const section = document.getElementById('ocn-components')
-  const progress = form.querySelector('[role=status]')
-  const buttons = [...section.querySelectorAll('button[type=submit]:not(:disabled)')]
-
-  form.addEventListener('submit', async event => {
+  if (!window.fetch) return
+  const forms = [...document.querySelectorAll('form[data-updater-refresh]')]
+  let checking = false
+  for (const form of forms) form.addEventListener('submit', async event => {
     event.preventDefault()
-    if (form.hasAttribute('aria-busy')) return
+    if (checking) return
+    checking = true
+    const buttons = [...document.querySelectorAll('#ocn-components button[type=submit]:not(:disabled), #ocn-version button[type=submit]:not(:disabled)')]
+    const progress = form.querySelector('[role=status]')
     form.setAttribute('aria-busy', 'true')
     buttons.forEach(button => { button.disabled = true })
     progress.classList.remove('text-danger')
@@ -24,7 +24,7 @@
       const response = await fetch(form.action, {
         method: 'POST',
         headers: { 'X-Requested-With': 'XMLHttpRequest' },
-        body: new URLSearchParams(),
+        body: new URLSearchParams(new FormData(form)),
         credentials: 'same-origin',
         mode: 'same-origin',
         redirect: 'error'
@@ -36,12 +36,14 @@
         progress.textContent = result.error || form.dataset.error
         return
       }
-      history.replaceState(null, '', location.pathname + location.search + '#ocn-components')
+      const anchor = form.closest('[data-updater-panel]').id
+      history.replaceState(null, '', location.pathname + location.search + '#' + anchor)
       location.reload()
     } catch {
       progress.classList.add('text-danger')
       progress.textContent = form.dataset.error
     } finally {
+      checking = false
       buttons.forEach(button => { button.disabled = false })
       form.removeAttribute('aria-busy')
     }

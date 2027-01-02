@@ -87,7 +87,8 @@ $_['status_untested'] = 'Untested version';
 $_['help_updater'] = 'The Update Center checks releases and helps update OCN components.';
 $_['help_opencart'] = 'OpenCart core version without the Russian Edition build number.';
 $_['help_php'] = 'PHP version running the store admin panel.';
-$_['help_kit'] = 'OCN Kit is the built-in library of shared OCN components. The Update Center uses it to display risk warnings.';
+$_['help_kit'] = 'OCN Kit is the version of the shared component library bundled with Update Center.';
+$_['button_check_version'] = 'Check for a release';
 $_['text_safety'] = 'Backup and recovery';
 $_['text_local'] = 'Test the upgrade on a copy of your store first. Checks run locally.';
 $_['text_chain'] = 'Confirm once to install the versions in order. Installation stops on the first error. Roll back completed steps in reverse order.';
@@ -199,3 +200,10 @@ $_['text_retry_at'] = 'Retry after';
 $_['text_last_check'] = 'Last successful check';
 $_['text_re_bridge'] = 'Update to RE5 first, then separately to RE6.';
 $_['text_re_keep'] = 'Rollback restores files. Background job and domain migration data is retained.';
+
+$_['button_variants_beta'] = 'Select prerelease';
+
+$_['tab_re'] = 'Russian Edition Update';
+$_['tab_activity'] = 'Log';
+$_['button_dialog_close'] = 'Close';
+$_['button_dialog_cancel'] = 'Cancel';

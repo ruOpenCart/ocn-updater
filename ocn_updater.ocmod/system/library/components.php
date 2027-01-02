@@ -51,11 +51,21 @@ final class Components {
         }
         $rows = $this->query("SELECT code,name,version,extension_install_id FROM {$this->p}extension_install WHERE status=1 ORDER BY name")->rows;
         foreach ($rows as $r) {
-            if (in_array($r['code'], $this->github->sources(), true) && $r['code'] !== 're') {
+            if ($r['code'] === Github::EDITOR || (in_array($r['code'], $this->github->sources(), true) && $r['code'] !== 're')) {
                 $all[$r['code']] = $r;
             }
         }
         return $all;
+    }
+
+    private function betaChoice(string $code, array $item): array {
+        $target = Github::betaTarget($code, $item['version']);
+        if ($target === '') return [];
+        $archive = Tree::archive($code);
+        if (is_link($archive) || !is_file($archive) || filesize($archive) > 8388608) return [];
+        $sha = @hash_file('sha256', $archive);
+        if ($sha === false || ($code === Github::EDITOR && !hash_equals(Github::EDITOR_OLD_SHA, $sha))) return [];
+        return ['target'=>$target, 'sha256'=>$sha, 'revision'=>hash('sha256', serialize([$item, $target, $sha]))];
     }
 
     private function state(string $code, string $current, array $r): string {
@@ -113,6 +123,10 @@ final class Components {
             $b = $backups[$code] ?? [];
             $recovery = ($b['slot'] ?? '') === 'pending';
             $state = $recovery ? 'recovery' : $this->state($code, $item['version'], $release);
+            $choice = !$pending ? $this->betaChoice($code, $item) : [];
+            if (!empty($release['beta']) && !$recovery && $state === 'available'
+                && (($choice['sha256'] ?? '') !== ($release['source_sha256'] ?? null)
+                    || ($choice['target'] ?? '') !== $release['version'])) $state = 'incompatible';
             $preview = ($state === 'available' && ($release['preview']['from'] ?? '') === $item['version']) ? $release['preview'] : [];
             $language = $this->ru ? 'ru' : 'en';
             $steps = json_decode($summary[$code] ?? '[]', true);
@@ -121,7 +135,7 @@ final class Components {
                 $migration[] = ($this->ru ? 'Откат · ' : 'Rollback · ') . $step;
             }
             $rows[] = [
-                'code'=>$code, 'name'=>$item['name'] ?? $code,
+                'code'=>$code, 'name'=>$item['name'] ?? $code, 'variants_choice'=>$code === Github::VARIANTS ? $choice : [], 'editor_choice'=>$code === Github::EDITOR ? $choice : [],
                 'current'=>$item['version'], 'latest'=>$release['version'] ?? '',
                 'url'=>$release['url'] ?? '', 'state'=>$state, 'checked'=>isset($release['version']) ? ($cache['checked'] ?? '') : '',
                 'stale'=>isset($release['version']) && (isset($release['error']) || strtotime(($cache['checked'] ?? '1970-01-01') . ' UTC') < time() - 172800),
@@ -165,12 +179,20 @@ final class Components {
         $this->query("UPDATE {$this->p}ocn_releases SET report=$json WHERE code='$code' AND BINARY report=" . $this->quote($row['report']));
     }
 
-    public function refresh(string $code = '', bool $automatic = false): void {
+    public function refresh(string $code = '', bool $automatic = false, ?array $explicitBeta = null): void {
         $items = $this->installed();
         if ($code !== '' && !isset($items[$code])) throw new Failure('changed');
+        $choice = [];
+        if ($explicitBeta !== null) {
+            if ($automatic || $this->pending()) throw new Failure('changed');
+            $choice = $this->betaChoice($code, $items[$code]);
+            if (!$choice || $choice['target'] !== ($explicitBeta['target'] ?? null)
+                || !is_string($explicitBeta['revision'] ?? null)
+                || !hash_equals($choice['revision'], $explicitBeta['revision'])) throw new Failure('changed');
+        }
         // A failed catalogue request must not discard the last successful checks.
         try {
-            $this->github->catalog();
+            if (!$explicitBeta) $this->github->catalog();
         } catch (Failure $e) {
             foreach ($code === '' ? array_keys($items) : [$code] as $key) $this->stale($key, Activity::reason($e));
             throw $e;
@@ -180,11 +202,18 @@ final class Components {
         $firstError = '';
         foreach ($code === '' ? array_keys($items) : [$code] as $key) {
             try {
-                $r = $this->github->latest($key);
                 $old = json_decode($cache[$key] ?? '[]', true, 8);
+                if (!$explicitBeta && $code === '' && (($key === Github::VARIANTS && !empty($old['beta'])) || $key === Github::EDITOR)) continue;
+                $r = $choice ? $this->github->explicitBeta($key, $choice['target']) + ['source_sha256'=>$choice['sha256']]
+                    : $this->github->latest($key);
+                if ($choice && ($this->betaChoice($key, $this->installed()[$key] ?? ['version'=>'']) !== $choice || $this->pending())) {
+                    throw new Failure('changed');
+                }
                 if (isset($old['preview']) && ($old['sha256'] ?? '') === $r['sha256']
-                    && ($old['version'] ?? '') === $r['version']) $r['preview'] = $old['preview'];
+                    && ($old['version'] ?? '') === $r['version']
+                    && ($old['source_sha256'] ?? null) === ($r['source_sha256'] ?? null)) $r['preview'] = $old['preview'];
             } catch (Failure $e) {
+                if ($choice) throw $e;
                 $r = ['error'=>Activity::reason($e)];
                 if ($r['error'] !== 'missing') $firstError = $firstError ?: $r['error'];
             }
@@ -259,9 +288,15 @@ final class Components {
             if (!hash_equals($revision, hash('sha256', serialize([$item, $cache, $backup])))) throw new Failure('changed');
             $r = json_decode($cache['report'], true, 8, JSON_THROW_ON_ERROR);
             if ($this->state($code, $current['version'], $r) !== 'available') throw new Failure('changed');
+            if (!empty($r['beta']) && (Github::betaTarget($code, $current['version']) !== $r['version']
+                || ($r['source_sha256'] ?? null) !== hash('sha256', $bytes))) throw new Failure('changed');
             $this->github->download($code, $r, $temp);
             $pkg = new Package($temp, $code, $r['version']);
+            if ($code === Github::EDITOR && ($pkg->meta['ocn_schema'] ?? null)
+                !== ['format'=>1,'from'=>[Github::EDITOR_FROM],'tables'=>[]]) throw new Failure('schema');
             $from = $pkg->meta['ocn_schema']['from'] ?? null;
+            if (!empty($r['beta']) && (!is_array($from) || !in_array($current['version'], $from, true)
+                || ($pkg->meta['ocn_schema']['tables'] ?? null) !== [])) throw new Failure('schema');
             if ($code !== 'ocn_updater' && is_array($from) && !in_array($current['version'], $from, true)) {
                 // Resolve only after verifying the final ZIP. Each earlier ZIP must independently
                 // authorize its predecessor. Keep all downloads outside the write transaction.
@@ -371,6 +406,23 @@ final class Components {
             if ($write) $this->query("UPDATE {$this->p}modification SET xml=" . $this->quote($dst->xml) .
                 ",version=" . $this->quote($dst->meta['version']) . " WHERE extension_install_id=$id");
         }
+        if ($code === Github::EDITOR) {
+            if ($old->meta['version'] !== Github::EDITOR_FROM || $new->meta['version'] !== Github::EDITOR_TARGET
+                || !hash_equals(Github::EDITOR_OLD_SHA, hash('sha256', base64_decode($j['before'], true)))
+                || !hash_equals(Github::EDITOR_NEW_SHA, $j['sha']) || ($j['schema'] ?? []) !== []) throw new Failure('schema');
+            require_once __DIR__ . '/editor_schema.php';
+            EditorSchema::verify($this->db, $this->p);
+        }
+        if ($code === Github::VARIANTS && Github::variantsTarget($old->meta['version']) === $new->meta['version']) {
+            $this->checkVariantsJournal();
+            if ($back && $dst->meta['version'] === '1.0.0-beta.6') {
+                if (!$this->query("SELECT 1 FROM information_schema.tables WHERE table_schema=DATABASE()
+                    AND table_name='{$this->p}event' AND ENGINE='InnoDB'")->row) throw new Failure('schema');
+                if ($write) $this->query("DELETE FROM {$this->p}event WHERE BINARY code='ocn_product_variants_exact_search'
+                    AND BINARY `trigger`='catalog/ocn_search/exact_variant'
+                    AND BINARY action='extension/ocn_product_variants/module/ocn_product_variants.exactSearch'");
+            }
+        }
         // Admin registers this event on the first settings visit after a file-only update.
         $sidebar = 'admin/controller/event/sidebar.php';
         if ($back && $code === 'ocn_admin' && isset($src->files[$sidebar]) && !isset($dst->files[$sidebar])) {
@@ -404,6 +456,29 @@ final class Components {
         }
         $this->query("UPDATE {$this->p}extension_install SET " . implode(',', $set) . " WHERE extension_install_id=$id");
         if ($this->registry($code) != $j[$back ? 'old' : 'new']) throw new Failure('failed');
+    }
+
+    private function checkVariantsJournal(): void {
+        $table = $this->p . 'ocn_product_variants_journal';
+        if (!$this->query("SELECT 1 FROM information_schema.tables WHERE table_schema=DATABASE()
+            AND table_name='$table' AND ENGINE='InnoDB'")->row) throw new Failure('schema');
+        $columns = array_column($this->query("SELECT COLUMN_NAME AS column_name_value, DATA_TYPE AS column_kind, COLUMN_TYPE AS column_definition,
+            CHARACTER_MAXIMUM_LENGTH AS column_capacity, EXTRA AS column_extra FROM information_schema.columns
+            WHERE table_schema=DATABASE() AND table_name='$table'")->rows, null, 'column_name_value');
+        if (count($columns) !== 3 || ($columns['id']['column_kind'] ?? '') !== 'int'
+            || !str_contains(($columns['id']['column_definition'] ?? ''), 'unsigned') || ($columns['id']['column_extra'] ?? '') !== 'auto_increment'
+            || ($columns['token']['column_kind'] ?? '') !== 'varchar' || (int)($columns['token']['column_capacity'] ?? 0) !== 191
+            || ($columns['payload']['column_kind'] ?? '') !== 'text') throw new Failure('schema');
+        $indexes = $this->query("SELECT INDEX_NAME AS index_name_value,COLUMN_NAME AS indexed_column FROM information_schema.statistics
+            WHERE table_schema=DATABASE() AND table_name='$table' ORDER BY index_name,seq_in_index")->rows;
+        if (count($indexes) !== 2 || array_column($indexes,'indexed_column','index_name_value')
+            != ['lookup_token'=>'token','PRIMARY'=>'id']) throw new Failure('schema');
+        $row = $this->query("SELECT token,payload FROM `$table` WHERE id=1 FOR UPDATE")->row;
+        $root = json_decode($row['payload'] ?? '', true, 12);
+        if (($row['token'] ?? '') !== 'root' || !is_array($root)
+            || !preg_match('/^c-[0-9a-f]{32}$/D', (string)($root['catalog_key'] ?? ''))
+            || !is_array($root['keys'] ?? null) || !is_array($root['versions'] ?? null)
+            || !is_int($root['epoch'] ?? null) || $root['epoch'] < 0) throw new Failure('schema');
     }
 
     private function guardStock(array $j, bool $cancel = false): void {
